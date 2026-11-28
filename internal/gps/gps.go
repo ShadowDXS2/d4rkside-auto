@@ -74,6 +74,7 @@ func Backends() []Backend {
 	return []Backend{
 		{ID: "mock", Label: "Mock"},
 		{ID: "geoclue", Label: "GeoClue"},
+		{ID: "nmea", Label: "Phone GNSS"},
 	}
 }
 
