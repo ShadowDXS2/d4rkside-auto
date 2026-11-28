@@ -39,7 +39,7 @@ func openX264(w, h, fps int, name string, opts x264.Options) (codec, error) {
 	opts.Width = w
 	opts.Height = h
 	opts.FrameRate = fps
-	opts.KeyInt = fps * 3600
+	opts.KeyInt = fps * 2
 	opts.IntraRefresh = false
 	opts.LogLevel = x264.LogError
 	enc, err := x264.NewEncoder(&e.buf, &opts)
