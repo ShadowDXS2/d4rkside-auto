@@ -327,7 +327,7 @@ func runSession(md *session.MD, usbPace bool) {
 		defer ui.Close()
 		// Restore Pulse before plugin stop. A fault in a plugin's stop
 		// must not leave the phone player on sink.null.
-		phone := loopback.Start(ui.Mixer().PlayBlocking)
+		phone := loopback.Start(ui.Mixer().Play)
 		defer phone.Stop()
 		defer ui.Mixer().Unblock()
 
