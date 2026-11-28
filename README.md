@@ -1,4 +1,27 @@
-# cargadgetd
+# d4rkside-cargadgetd
+
+D4RKSIDE Linux's fork of [cargadgetd](https://github.com/MrCyjaneK/cargadgetd)
+by Czarek Nakamoto (MrCyjaneK): the phone side of Android Auto, so a car's
+screen runs from a Linux phone. All credit for the daemon, the protocol work
+and the plugin system goes to him and cargadgetd's contributors; this fork
+carries D4RKSIDE's changes (see NOTICE and the history after
+`f478a67`). GPLv3, as upstream.
+
+What the fork adds so far:
+
+- `gps.backend: nmea`, the phone's own GNSS receiver
+- a full video frame every two seconds, so a head unit whose decoder starts
+  late still gets a picture
+- an answer to the head unit's UI config request (a Ford with SYNC 4 shows a
+  blank screen without it)
+- the phone's sound to the car without a growing backlog
+- `d4certs`, a command line for cargadgetd's certificate extractor
+
+The upstream README follows.
+
+---
+
+## cargadgetd (upstream README)
 
 Let's talk to the car :D
 

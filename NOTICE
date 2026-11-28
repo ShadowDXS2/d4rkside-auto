@@ -1,0 +1,13 @@
+d4rkside-cargadgetd
+
+This is D4RKSIDE's fork of cargadgetd, the Android Auto phone-side daemon
+written by Czarek Nakamoto (MrCyjaneK), with contributions from Manuel Flury
+and others: https://github.com/MrCyjaneK/cargadgetd
+
+The fork starts at upstream commit f478a671970d7f42dc0a035cf85ba88f7191bdd2
+and keeps its full history. Upstream declares the project GPLv3
+(rpm/cargadgetd.spec); the fork stays under the same licence, the GNU
+General Public License version 3, whose text is in LICENSE.
+
+Changes made for D4RKSIDE Linux are in the commits after that one, authored
+by Branndon (ShadowDXS2).
