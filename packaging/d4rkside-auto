@@ -1,0 +1,377 @@
+#!/usr/bin/python3 -I
+# d4rkside-auto: the phone as a car's Android Auto screen, run in the user's
+# session (d4rkside-auto.service). Settings decide everything (Settings, Car):
+#
+#   auto.enabled        off: nothing listens for a car
+#   auto.connection     wifi or usb
+#   auto.car_networks   the Wi-Fi networks a car may connect over, by name;
+#                       `usb` is a computer on the USB cable (the DHU)
+#
+# Over Wi-Fi, cargadgetd listens on TCP 5277 only while the phone is on one of
+# those networks, and only on that network's address: on any other network,
+# home or café, nothing is listening. Over USB the port belongs to the car
+# (the shell asks d4rkside-usb for `car`) and nothing listens on a network.
+#
+# Logs say which kind of link it is listening on, never a network's name or
+# an address.
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+HOME = os.path.expanduser("~")
+CONFIG = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config")), "d4rkside", "config")
+CAR_CONFIG = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.join(HOME, ".config")), "cargadgetd", "config.yaml")
+DAEMON = "/usr/share/cargadgetd/bin/cargadgetd-md"
+LOG = os.path.join(HOME, ".cache", "cargadgetd-last.log")
+PORT = 5277
+FFS = "ffs:///dev/usb-ffs/aa"
+CAR_SINK = "d4rkside-car"
+POLL = 4
+
+
+def say(msg):
+    print(f"d4rkside-auto: {msg}", flush=True)
+
+
+def settings(path=CONFIG):
+    """The [auto] section of the shell's settings file."""
+    out = {"enabled": "0", "connection": "wifi", "car_networks": ""}
+    try:
+        text = open(path, encoding="utf-8").read()
+    except OSError:
+        return out
+    section = ""
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith(("#", ";")):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1].strip()
+            continue
+        if section == "auto" and "=" in line:
+            key, value = line.split("=", 1)
+            out[key.strip()] = value.strip()
+    return out
+
+
+def run(*cmd):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def ipv4(dev):
+    for line in run("ip", "-4", "-o", "addr", "show", "dev", dev).splitlines():
+        m = re.search(r"\binet (\d+\.\d+\.\d+\.\d+)/", line)
+        if m:
+            return m.group(1)
+    return None
+
+
+def wifi_now():
+    """(device, ssid) of the Wi-Fi connection in use, or None."""
+    dev = None
+    for line in run("nmcli", "-t", "-f", "DEVICE,TYPE,STATE", "device").splitlines():
+        parts = line.split(":")
+        if len(parts) >= 3 and parts[1] == "wifi" and parts[2] == "connected":
+            dev = parts[0]
+            break
+    if not dev:
+        return None
+    for line in run("nmcli", "-t", "-f", "ACTIVE,SSID", "device", "wifi", "list", "ifname", dev, "--rescan", "no").splitlines():
+        if line.startswith("yes:"):
+            return dev, line[4:].replace("\\:", ":")
+    return None
+
+
+def usb_network():
+    """The interface of a USB network to a computer, if one is up."""
+    try:
+        names = sorted(os.listdir("/sys/class/net"))
+    except OSError:
+        return None
+    for name in names:
+        if name.startswith(("usb", "ncm", "rndis", "ecm")):
+            return name
+    return None
+
+
+def wanted(cfg):
+    """(transport, listen, kind) the daemon should run with, or None."""
+    if cfg.get("enabled") not in ("1", "true", "on", "yes"):
+        return None
+    if cfg.get("connection", "wifi").strip() == "usb":
+        return ("usb", FFS, "the car's USB cable")
+    allowed = [n.strip() for n in cfg.get("car_networks", "").split(",") if n.strip()]
+    now = wifi_now()
+    if now and now[1] in [n for n in allowed if n != "usb"]:
+        addr = ipv4(now[0])
+        if addr:
+            return ("wireless", f"tcp://{addr}:{PORT}", "a car network")
+    if "usb" in allowed:
+        dev = usb_network()
+        addr = dev and ipv4(dev)
+        if addr:
+            return ("wireless", f"tcp://{addr}:{PORT}", "the USB network")
+    return None
+
+
+DEFAULT = """# d4rkside-auto (d4rkside-auto keeps daemon.transport and daemon.listen
+# in step with Settings, Car; everything else here is yours)
+daemon:
+  transport: wireless
+  listen: tcp://127.0.0.1:5277
+  certs: ~/.local/share/cargadgetd/certs
+video:
+  encoder: software
+shell:
+  id: d4rkside
+gps:
+  backend: nmea
+"""
+
+
+def set_keys(text, section, pairs):
+    """`section:`'s keys in pairs set to their values; everything else as it was."""
+    lines = text.splitlines()
+    out, inside, seen = [], False, set()
+
+    def missing():
+        return [f"  {k}: {v}" for k, v in pairs if k not in seen]
+
+    for line in lines:
+        if re.match(r"^\S", line):
+            if inside:
+                out += missing()
+            inside = line.rstrip() == f"{section}:"
+        elif inside:
+            m = re.match(r"^(\s+)(\w+):", line)
+            if m and m.group(2) in dict(pairs):
+                key = m.group(2)
+                line = f"{m.group(1)}{key}: {dict(pairs)[key]}"
+                seen.add(key)
+        out.append(line)
+    if inside:
+        out += missing()
+    if not any(l.rstrip() == f"{section}:" for l in lines):
+        out += [f"{section}:"] + [f"  {k}: {v}" for k, v in pairs]
+    return "\n".join(out) + "\n"
+
+
+def set_daemon(text, transport, listen):
+    return set_keys(text, "daemon", (("transport", transport), ("listen", listen)))
+
+
+def write_car_config(transport, listen):
+    try:
+        text = open(CAR_CONFIG, encoding="utf-8").read()
+    except OSError:
+        text = DEFAULT
+    new = set_daemon(text, transport, listen)
+    # Phone audio to the car: cargadgetd moves players onto this sink and
+    # sends what it hears over the car's media channel.
+    new = set_keys(new, "music", (("loopback", "true"), ("sink", CAR_SINK)))
+    if new != text:
+        os.makedirs(os.path.dirname(CAR_CONFIG), exist_ok=True)
+        tmp = CAR_CONFIG + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(new)
+        os.replace(tmp, CAR_CONFIG)
+
+
+def car_sink(on):
+    """A silent sink for the phone's audio while a car has it (PipeWire's
+    Pulse server); cargadgetd records its monitor. Unloaded when the car goes."""
+    loaded = [l.split("\t")[0] for l in run("pactl", "list", "short", "modules").splitlines()
+              if "module-null-sink" in l and f"sink_name={CAR_SINK}" in l]
+    if on and not loaded:
+        run("pactl", "load-module", "module-null-sink", f"sink_name={CAR_SINK}",
+            "sink_properties=device.description=Car")
+    if not on:
+        for mod in loaded:
+            run("pactl", "unload-module", mod)
+
+
+def is_call(props):
+    """A phone call's own sound: the call-audio service's pipe to a headset or
+    the car's hands-free (stream "call"), or anything that says it is a call.
+    That stays where the call put it; through the car's media channel it
+    would arrive seconds late."""
+    role = str(props.get("media.role", "")).lower()
+    return props.get("media.name") == "call" or role in ("phone", "communication")
+
+
+def movable(text):
+    """(stream, sink) for each playing stream that may follow the car."""
+    try:
+        streams = json.loads(text or "[]")
+    except ValueError:
+        return []
+    out = []
+    for st in streams:
+        props = st.get("properties", {}) or {}
+        if "index" in st and not is_call(props):
+            out.append((st["index"], st.get("sink")))
+    return out
+
+
+class CarAudio:
+    """While a car is showing the phone, the phone's sound goes to the car:
+    the "Car" sink becomes the default (PipeWire moves streams that follow
+    the default) and anything already playing elsewhere is moved too. Undone
+    when the session ends. cargadgetd only moves Sailfish's "player" streams,
+    which nothing here is."""
+
+    def __init__(self):
+        self.saved = None
+        self.lock = threading.Lock()
+
+    def on(self):
+        with self.lock:
+            if self.saved is not None:
+                return
+            now = run("pactl", "get-default-sink").strip()
+            self.saved = now if now != CAR_SINK else ""
+            self.hold()
+        say("phone audio to the car")
+        threading.Thread(target=self.keep, daemon=True).start()
+
+    def hold(self):
+        """The default on the car, and every stream on it. cargadgetd puts
+        the speaker back when a session it was running ends, which can land
+        just after the next one started, so this is checked every second
+        while a car has the phone rather than done once."""
+        if run("pactl", "get-default-sink").strip() != CAR_SINK:
+            run("pactl", "set-default-sink", CAR_SINK)
+        car = None
+        for line in run("pactl", "list", "short", "sinks").splitlines():
+            f = line.split("\t")
+            if len(f) > 1 and f[1] == CAR_SINK:
+                car = f[0]
+        for stream, sink in movable(run("pactl", "-f", "json", "list", "sink-inputs")):
+            if str(sink) != str(car):
+                run("pactl", "move-sink-input", str(stream), CAR_SINK)
+
+    def keep(self):
+        while True:
+            time.sleep(1)
+            with self.lock:
+                if self.saved is None:
+                    return
+                try:
+                    self.hold()
+                except Exception as e:  # one bad pass must not end the hold
+                    say(f"car audio: {type(e).__name__}")
+
+    def off(self):
+        with self.lock:
+            if self.saved is None:
+                return
+            back = self.saved
+            self.saved = None
+            self.restore(back)
+        say("phone audio back on the phone")
+
+    def restore(self, back):
+        if back and back != CAR_SINK:
+            run("pactl", "set-default-sink", back)
+            car = None
+            for line in run("pactl", "list", "short", "sinks").splitlines():
+                f = line.split("\t")
+                if len(f) > 1 and f[1] == CAR_SINK:
+                    car = f[0]
+            for line in run("pactl", "list", "short", "sink-inputs").splitlines():
+                f = line.split("\t")
+                if len(f) > 1 and car is not None and f[1] == car:
+                    run("pactl", "move-sink-input", f[0], back)
+
+
+# What cargadgetd says when a car's session starts showing and when it ends.
+SESSION_UP = ("video started",)
+SESSION_DOWN = ("session ended", "USB cable disconnected")
+
+
+class Daemon:
+    def __init__(self):
+        self.proc = None
+        self.what = None
+        self.audio = CarAudio()
+
+    def follow(self, proc, log):
+        """The daemon's output into the log, watching for a car coming and going."""
+        for line in proc.stdout:
+            log.write(line)
+            log.flush()
+            if any(k in line for k in SESSION_UP):
+                self.audio.on()
+            elif any(k in line for k in SESSION_DOWN):
+                self.audio.off()
+        log.close()
+        self.audio.off()
+
+    def stop(self):
+        if self.proc and self.proc.poll() is None:
+            self.proc.send_signal(signal.SIGTERM)
+            try:
+                self.proc.wait(10)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+        self.proc = None
+        self.audio.off()
+        car_sink(False)
+
+    def ensure(self, want):
+        if want is None:
+            if self.what is not None:
+                say("not listening for a car")
+            self.stop()
+            self.what = None
+            return
+        if want == self.what and self.proc and self.proc.poll() is None:
+            return
+        self.stop()
+        transport, listen, kind = want
+        write_car_config(transport, listen)
+        car_sink(True)
+        os.makedirs(os.path.dirname(LOG), exist_ok=True)
+        log = open(LOG, "w")
+        try:
+            self.proc = subprocess.Popen([DAEMON], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                         stdin=subprocess.DEVNULL, text=True, bufsize=1, errors="replace")
+        except OSError as e:
+            say(f"cannot start cargadgetd: {e}")
+            self.proc = None
+            log.close()
+        if self.proc:
+            threading.Thread(target=self.follow, args=(self.proc, log), daemon=True).start()
+        if self.proc:
+            say(f"listening for a car on {kind}")
+        self.what = want
+
+
+def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "--status":
+        w = wanted(settings())
+        print("not listening" if w is None else f"listening on {w[2]}")
+        return
+    d = Daemon()
+
+    def bye(*_):
+        d.stop()
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, bye)
+    signal.signal(signal.SIGINT, bye)
+    while True:
+        d.ensure(wanted(settings()))
+        time.sleep(POLL)
+
+
+if __name__ == "__main__":
+    main()
