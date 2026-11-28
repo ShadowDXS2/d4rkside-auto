@@ -928,6 +928,12 @@ func (m *MD) handleChannel(channel uint8, flags uint8, msgType uint16, body, ful
 			return nil
 		case VideoFocusInd:
 			return m.onVideoFocus(channel, body)
+		case MediaUpdateUIConfigRequest:
+			m.log.Printf("update ui config request body=%x - replying with the same config", body)
+			reply := frame.PutU16(nil, MediaUpdateUIConfigReply)
+			reply = append(reply, body...)
+			m.enqueueAsync(channel, frame.FlagBulk|frame.FlagEncrypted, reply)
+			return nil
 		case MediaStopInd:
 			m.log.Printf("video MediaStopInd body=%x - pause streaming", body)
 			m.capturef("VIDEO_STOP", "body=%x", body)
