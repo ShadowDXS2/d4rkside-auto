@@ -3,6 +3,7 @@ package wpp
 import (
 	"encoding/binary"
 	"errors"
+	"time"
 )
 
 var errProto = errors.New("wpp: bad protobuf")
@@ -14,6 +15,7 @@ const (
 	idVersion  = 4
 	idVersionR = 5
 	idConnect  = 6
+	idStartR   = 7
 	idPing     = 8
 	idPong     = 9
 	idReject   = 10
@@ -23,7 +25,10 @@ const (
 	statusOK          = 0
 	statusCredentials = -3
 	statusNoNetwork   = -11
-	securityWPA2      = 8
+
+	statusAlreadyStarted = -4
+	statusNotStarted     = -6
+	securityWPA2         = 8
 )
 
 type protoField struct {
@@ -86,8 +91,16 @@ func appendKeyBytes(b []byte, field int, s string) []byte {
 	return append(b, s...)
 }
 
-func versionBody(req []byte) []byte {
+// versionBody answers a WifiVersionRequest with WifiVersionResponse:
+// 1 major, 2 minor (the head unit's, echoed), 3 device serial, 4 status,
+// 5 selected Wi-Fi channel type (the head unit's supported type, echoed),
+// and 6 phone info whose field 1 is the instance id. The serial is the same
+// random instance id, never a hardware serial; 3 and 6 are left out without
+// one. Strict head units withhold their start request from a sparser reply.
+func versionBody(req []byte, phone Phone) []byte {
 	maj, min := uint64(6), uint64(0)
+	var chanType uint64
+	var haveChanType bool
 	if fields, err := parseProto(req); err == nil {
 		for _, f := range fields {
 			if !f.varint {
@@ -98,14 +111,31 @@ func versionBody(req []byte) []byte {
 				maj = f.u
 			case 2:
 				min = f.u
+			case 3:
+				chanType, haveChanType = f.u, true
 			}
 		}
 	}
 	var b []byte
 	b = appendKeyVarint(b, 1, maj)
 	b = appendKeyVarint(b, 2, min)
+	if phone.InstanceID != "" {
+		b = appendKeyBytes(b, 3, phone.InstanceID)
+	}
 	b = appendKeyVarint(b, 4, statusOK)
+	if haveChanType {
+		b = appendKeyVarint(b, 5, chanType)
+	}
+	if phone.InstanceID != "" {
+		info := appendKeyBytes(nil, 1, phone.InstanceID)
+		b = appendKeyBytes(b, 6, string(info))
+	}
 	return b
+}
+
+// pingBody is WifiPingRequest: 1 timestamp, milliseconds since the epoch.
+func pingBody(now time.Time) []byte {
+	return appendKeyVarint(nil, 1, uint64(now.UnixMilli()))
 }
 
 func statusBody(code int32) []byte {
@@ -171,4 +201,32 @@ func parseInfo(body []byte) (ssid, pass, bssid string, security int, err error) 
 		return "", "", "", 0, errProto
 	}
 	return ssid, pass, bssid, security, nil
+}
+
+// startResponseBody is the phone's WifiStartResponse: 3 status.
+func startResponseBody(code int32) []byte {
+	return appendKeyVarint(nil, 3, uint64(int64(code)))
+}
+
+// parseStartResponse reads WifiStartResponse: 1 ip, 2 port, 3 status.
+func parseStartResponse(body []byte) (ip string, port int, status int32, err error) {
+	fields, err := parseProto(body)
+	if err != nil {
+		return "", 0, 0, err
+	}
+	for _, f := range fields {
+		switch f.num {
+		case 1:
+			ip = string(f.raw)
+		case 2:
+			if f.varint {
+				port = int(f.u)
+			}
+		case 3:
+			if f.varint {
+				status = int32(f.u)
+			}
+		}
+	}
+	return ip, port, status, nil
 }

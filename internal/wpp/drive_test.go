@@ -78,6 +78,9 @@ func TestDriveLIVITracePingWhileJoinBlocked(t *testing.T) {
 	}
 	close(release)
 
+	if sr := mustFrame(t, hu); sr.id != idStartR {
+		t.Fatalf("start response id=%d", sr.id)
+	}
 	st := mustFrame(t, hu)
 	code, ok := statusCode(st.body)
 	if st.id != idConnect || !ok || code != statusOK {
@@ -114,6 +117,9 @@ func TestDriveStartFirstSkipsVersion(t *testing.T) {
 	info = appendKeyVarint(info, 4, securityWPA2)
 	if err := writeFrame(hu, idInfo, info); err != nil {
 		t.Fatal(err)
+	}
+	if sr := mustFrame(t, hu); sr.id != idStartR {
+		t.Fatalf("start response id=%d", sr.id)
 	}
 	st := mustFrame(t, hu)
 	code, ok := statusCode(st.body)

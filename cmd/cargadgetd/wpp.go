@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cargadgetd/cargadgetd/internal/cfg"
@@ -80,10 +81,23 @@ func runWPPOnce(peer string, serve func(io.ReadWriteCloser, string)) wppOutcome 
 	}
 	defer rw.Close()
 	var gal galSession
-	err = wpp.Drive(ctx, rw, func(s wpp.Setup) error {
-		if err := wifi.Join(ctx, s.SSID, s.Pass); err != nil {
+	var joined atomic.Bool
+	defer func() {
+		if joined.Load() {
+			wifi.Leave()
+		}
+	}()
+	id, err := wpp.LoadInstanceID()
+	if err != nil {
+		log.Printf("wpp: instance id: %v", err)
+	}
+	err = wpp.DriveSession(ctx, rw, wpp.Phone{InstanceID: id}, wpp.Session{Join: func(s wpp.Setup) error {
+		if err := wifi.JoinAP(ctx, s.SSID, s.Pass, s.BSSID); err != nil {
 			return err
 		}
+		joined.Store(true)
+		return nil
+	}, Connect: func(s wpp.Setup) error {
 		d := net.Dialer{Timeout: 15 * time.Second}
 		c, err := d.DialContext(ctx, "tcp", net.JoinHostPort(s.IP, strconv.Itoa(s.Port)))
 		if err != nil {
@@ -94,7 +108,7 @@ func runWPPOnce(peer string, serve func(io.ReadWriteCloser, string)) wppOutcome 
 			serve(c, remote)
 			cancel()
 		})
-	})
+	}})
 	if gal.running() {
 		if err != nil && !errors.Is(err, context.Canceled) {
 			log.Printf("wpp: bluetooth control closed, projection stays up")
