@@ -17,3 +17,9 @@ func Connect(ctx context.Context, ssid, pass string) error {
 	}
 	return fmt.Errorf("wifi: connman join is linux only")
 }
+
+func JoinAP(ctx context.Context, ssid, pass, bssid string) error {
+	return Connect(ctx, ssid, pass)
+}
+
+func Leave() {}

@@ -16,9 +16,20 @@ import (
 )
 
 func Join(ctx context.Context, ssid, pass string) error {
+	return JoinAP(ctx, ssid, pass, "")
+}
+
+// JoinAP joins the head unit's network. bssid, when it is a valid address,
+// locks NetworkManager to that access point; ConnMan ignores it.
+// NetworkManager lets the session's user add a connection of their own, so
+// it needs no setuid helper.
+func JoinAP(ctx context.Context, ssid, pass, bssid string) error {
 	ssid = strings.TrimSpace(ssid)
 	if ssid == "" {
 		return fmt.Errorf("wifi: empty ssid")
+	}
+	if usesNetworkManager(ctx) {
+		return nmJoin(ctx, ssid, pass, bssid)
 	}
 	if os.Geteuid() == 0 {
 		return Connect(ctx, ssid, pass)
@@ -28,6 +39,14 @@ func Join(ctx context.Context, ssid, pass string) error {
 		bin = "/usr/share/cargadgetd/bin/cargadgetd-gadget"
 	}
 	return joinVia(ctx, bin, ssid, pass)
+}
+
+// Leave takes the phone off the head unit's network after a session. Only
+// the NetworkManager path leaves anything behind to remove.
+func Leave() {
+	if usesNetworkManager(context.Background()) {
+		nmLeave()
+	}
 }
 
 func joinVia(ctx context.Context, bin, ssid, pass string) error {
