@@ -27,6 +27,37 @@ class T(unittest.TestCase):
         w = d4a.wanted(self.cfg("[auto]\nenabled = 1\ncar_networks = MyCar, Home\n"))
         self.assertEqual(w[1], "tcp://192.0.2.5:5277")
 
+    def test_wireless_dials_the_paired_car(self):
+        def fake(*cmd):
+            if cmd[1:] == ("devices", "Paired"):
+                return "Device 00:11:22:33:44:55 Earbuds\nDevice 00:11:22:33:44:66 Car\n"
+            if cmd[1:] == ("info", "00:11:22:33:44:66"):
+                return "\tConnected: yes\n\tUUID: Vendor specific (4de17a00-52cb-11e6-bdf4-0800200c9a66)\n"
+            return "\tConnected: yes\n\tUUID: Audio Sink (0000110b-0000-1000-8000-00805f9b34fb)\n"
+        old = d4a.run
+        d4a.run = fake
+        try:
+            w = d4a.wanted(self.cfg("[auto]\nenabled = 1\nconnection = wireless\n"))
+        finally:
+            d4a.run = old
+        self.assertEqual(w[0], "wpp")
+        self.assertEqual(w[3], "00:11:22:33:44:66")
+        self.assertNotIn("00:11", w[2])
+
+    def test_wireless_without_a_car_listens_nowhere(self):
+        old = d4a.run
+        d4a.run = lambda *cmd: "Device 00:11:22:33:44:55 Earbuds\n" if cmd[1:] == ("devices", "Paired") else ""
+        try:
+            self.assertIsNone(d4a.wanted(self.cfg("[auto]\nenabled = 1\nconnection = wireless\n")))
+        finally:
+            d4a.run = old
+
+    def test_peer_written_and_cleared(self):
+        out = d4a.set_daemon("daemon:\n  transport: usb\n", "wpp", "tcp://127.0.0.1:5277", "00:11:22:33:44:66")
+        self.assertIn("  transport: wpp\n", out)
+        self.assertIn("  peer: 00:11:22:33:44:66\n", out)
+        self.assertIn("  peer: \n", d4a.set_daemon(out, "usb", d4a.FFS))
+
     def test_daemon_block_keeps_the_rest(self):
         text = "daemon:\n  transport: usb\n  certs: x\nvideo:\n  encoder: software\n"
         out = d4a.set_daemon(text, "wireless", "tcp://192.0.2.5:5277")
@@ -76,6 +107,23 @@ class Audio(unittest.TestCase):
         self.assertIn(("pactl", "move-sink-input", "8", "speaker"), calls)
         self.assertNotIn(("pactl", "move-sink-input", "8", "d4rkside-car"), calls)
         self.assertNotIn(("pactl", "move-sink-input", "9", "d4rkside-car"), calls)
+
+
+    def test_a_gadget_gone_before_any_car_restarts_the_daemon(self):
+        d4a.run = lambda *cmd: ""
+        ended = []
+
+        class P:
+            stdout = iter(["2026 handshake: waiting for version request\n",
+                           "2026 ffs ep0 event: UNBIND (enable never-enabled hu_bytes=false)\n"])
+
+            def terminate(self):
+                ended.append(True)
+
+        d = d4a.Daemon()
+        d.follow(P(), open(os.devnull, "w"))
+        self.assertEqual(ended, [True], "the stuck daemon is ended")
+        self.assertTrue(d.restart, "and started again for the next gadget")
 
 
 if __name__ == "__main__":

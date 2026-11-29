@@ -3,7 +3,7 @@
 # session (d4rkside-auto.service). Settings decide everything (Settings, Car):
 #
 #   auto.enabled        off: nothing listens for a car
-#   auto.connection     wifi or usb
+#   auto.connection     wifi, usb or wireless
 #   auto.car_networks   the Wi-Fi networks a car may connect over, by name;
 #                       `usb` is a computer on the USB cable (the DHU)
 #
@@ -11,6 +11,11 @@
 # those networks, and only on that network's address: on any other network,
 # home or café, nothing is listening. Over USB the port belongs to the car
 # (the shell asks d4rkside-usb for `car`) and nothing listens on a network.
+#
+# Wireless is the car's own wireless Android Auto: cargadgetd finds the
+# paired car over Bluetooth (the one that offers the wireless Android Auto
+# service), joins the Wi-Fi the car offers, and connects to the car. The
+# car's Bluetooth address goes only into cargadgetd's config file.
 #
 # Logs say which kind of link it is listening on, never a network's name or
 # an address.
@@ -32,6 +37,9 @@ PORT = 5277
 FFS = "ffs:///dev/usb-ffs/aa"
 CAR_SINK = "d4rkside-car"
 POLL = 4
+# The car's wireless Android Auto service, as the car lists it over Bluetooth.
+AA_WIRELESS = "4de17a00-52cb-11e6-bdf4-0800200c9a66"
+MAC = re.compile(r"^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
 
 
 def say(msg):
@@ -90,6 +98,19 @@ def wifi_now():
     return None
 
 
+def wireless_car():
+    """Bluetooth address of a paired car that offers wireless Android Auto,
+    a connected one first, or None."""
+    paired = [l.split()[1] for l in run("bluetoothctl", "devices", "Paired").splitlines()
+              if l.startswith("Device ") and len(l.split()) > 1 and MAC.match(l.split()[1])]
+    cars = []
+    for mac in paired:
+        info = run("bluetoothctl", "info", mac).lower()
+        if AA_WIRELESS in info:
+            cars.append((0 if "connected: yes" in info else 1, mac))
+    return sorted(cars)[0][1] if cars else None
+
+
 def usb_network():
     """The interface of a USB network to a computer, if one is up."""
     try:
@@ -108,6 +129,11 @@ def wanted(cfg):
         return None
     if cfg.get("connection", "wifi").strip() == "usb":
         return ("usb", FFS, "the car's USB cable")
+    if cfg.get("connection", "wifi").strip() == "wireless":
+        car = wireless_car()
+        if car:
+            return ("wpp", f"tcp://127.0.0.1:{PORT}", "the car's wireless Android Auto", car)
+        return None
     allowed = [n.strip() for n in cfg.get("car_networks", "").split(",") if n.strip()]
     now = wifi_now()
     if now and now[1] in [n for n in allowed if n != "usb"]:
@@ -164,16 +190,16 @@ def set_keys(text, section, pairs):
     return "\n".join(out) + "\n"
 
 
-def set_daemon(text, transport, listen):
-    return set_keys(text, "daemon", (("transport", transport), ("listen", listen)))
+def set_daemon(text, transport, listen, peer=""):
+    return set_keys(text, "daemon", (("transport", transport), ("listen", listen), ("peer", peer)))
 
 
-def write_car_config(transport, listen):
+def write_car_config(transport, listen, peer=""):
     try:
         text = open(CAR_CONFIG, encoding="utf-8").read()
     except OSError:
         text = DEFAULT
-    new = set_daemon(text, transport, listen)
+    new = set_daemon(text, transport, listen, peer)
     # Phone audio to the car: cargadgetd moves players onto this sink and
     # sends what it hears over the car's media channel.
     new = set_keys(new, "music", (("loopback", "true"), ("sink", CAR_SINK)))
@@ -295,6 +321,11 @@ class CarAudio:
 # What cargadgetd says when a car's session starts showing and when it ends.
 SESSION_UP = ("video started",)
 SESSION_DOWN = ("session ended", "USB cable disconnected")
+# The USB gadget went away under a daemon that never heard from a car: the
+# port changed role (the shell restarted, ssh mode, a replug) and a new
+# gadget came up, but cargadgetd keeps waiting on the old one forever. Seen:
+# "waiting for first frame" for 82 minutes across a replug. Restart it.
+GADGET_GONE = ("ffs ep0 event: UNBIND",)
 
 
 class Daemon:
@@ -302,6 +333,7 @@ class Daemon:
         self.proc = None
         self.what = None
         self.audio = CarAudio()
+        self.restart = False
 
     def follow(self, proc, log):
         """The daemon's output into the log, watching for a car coming and going."""
@@ -312,6 +344,13 @@ class Daemon:
                 self.audio.on()
             elif any(k in line for k in SESSION_DOWN):
                 self.audio.off()
+            if any(k in line for k in GADGET_GONE):
+                say("the USB gadget went away; restarting cargadgetd for the next one")
+                self.restart = True
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
         log.close()
         self.audio.off()
 
@@ -335,9 +374,12 @@ class Daemon:
             return
         if want == self.what and self.proc and self.proc.poll() is None:
             return
+        if want == self.what and self.restart:
+            self.restart = False
+            time.sleep(1)
         self.stop()
-        transport, listen, kind = want
-        write_car_config(transport, listen)
+        transport, listen, kind = want[:3]
+        write_car_config(transport, listen, want[3] if len(want) > 3 else "")
         car_sink(True)
         os.makedirs(os.path.dirname(LOG), exist_ok=True)
         log = open(LOG, "w")
