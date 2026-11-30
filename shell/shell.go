@@ -137,12 +137,22 @@ func railWidth(w, h int) int {
 	return rw
 }
 
+// The rail from the top: status (two rows), the clock, the date, then the
+// home button at railTop and the recents below it.
+const (
+	railStatus1 = 30
+	railStatus2 = 66
+	railClock   = 106
+	railDate    = 140
+	railTop     = 168
+)
+
 // railSlots: the home button, then recents, each a square tile.
 func railSlots(w, h, n int) (home image.Rectangle, rec []image.Rectangle) {
 	rw := railWidth(w, h)
 	tile := rw * 62 / 100
 	x0 := (rw - tile) / 2
-	y := px(h, 132)
+	y := px(h, railTop)
 	home = image.Rect(x0, y, x0+tile, y+tile)
 	y += tile + px(h, 18)
 	for i := 0; i < n; i++ {
@@ -276,11 +286,11 @@ func (s *Shell) drawRail(dst *image.RGBA, look *Look, fg string, recent []string
 	fill(dst, image.Rect(0, 0, rw, h), panel)
 	fill(dst, image.Rect(rw-1, 0, rw, h), withAlpha(look.Outline, 40))
 
-	s.drawStatus(dst, look, s.kit.Status(), rw/2, px(h, 24))
+	s.drawStatus(dst, look, s.kit.Status(), rw/2, px(h, railStatus1), px(h, railStatus2))
 	clock := textFace(s.kit, px(h, 38))
-	clock.draw(dst, now.Format("15:04"), rw/2, px(h, 66), look.Ink, true)
+	clock.draw(dst, now.Format("15:04"), rw/2, px(h, railClock), look.Ink, true)
 	date := textFace(s.kit, px(h, 17))
-	date.draw(dst, now.Format("Mon 2"), rw/2, px(h, 100), look.DimInk, true)
+	date.draw(dst, now.Format("Mon 2"), rw/2, px(h, railDate), look.DimInk, true)
 
 	home, slots := railSlots(w, h, len(recent))
 	s.railTile(dst, look, home, "home", fg == "" || pressed == "rail:home", true)
@@ -317,6 +327,10 @@ func (s *Shell) radius(look *Look, size int) int {
 	return look.Radius * size / 64
 }
 
+// plateOpacity is how much of the background shows through the plate behind
+// each home icon, in percent of the plate's own colour.
+const plateOpacity = 62
+
 func (s *Shell) drawHome(dst *image.RGBA, area image.Rectangle, look *Look, apps []*App, page int, pressed string) {
 	h := dst.Rect.Dy()
 	if len(apps) == 0 {
@@ -340,6 +354,10 @@ func (s *Shell) drawHome(dst *image.RGBA, area image.Rectangle, look *Look, apps
 	for i, c := range cells(area, h, len(slice)) {
 		a := slice[i]
 		rad := s.radius(look, c.tile.Dx())
+		// A plate in the theme's background behind the icon and its name,
+		// so neither is lost on a busy wallpaper.
+		plate := image.Rect(c.tile.Min.X-px(h, 9), c.tile.Min.Y-px(h, 9), c.tile.Max.X+px(h, 9), c.tile.Max.Y+px(h, 42))
+		fillRound(dst, plate, s.radius(look, plate.Dx())+px(h, 4), withAlpha(look.Background, plateOpacity))
 		if look.TileOpacity > 0 {
 			fillRound(dst, c.tile, rad, withAlpha(look.Surface, look.TileOpacity))
 		}
@@ -347,7 +365,7 @@ func (s *Shell) drawHome(dst *image.RGBA, area image.Rectangle, look *Look, apps
 			fillRound(dst, c.tile, rad, withAlpha(look.Accent, 35))
 		}
 		s.drawIcon(dst, look, a, c.tile.Inset(c.tile.Dx()*14/100))
-		name := label.fit(a.Name, c.tile.Dx()+px(h, 30))
+		name := label.fit(a.Name, c.tile.Dx()+px(h, 12))
 		ly := c.tile.Max.Y + px(h, 22)
 		cx := (c.tile.Min.X + c.tile.Max.X) / 2
 		label.draw(dst, name, cx+1, ly+1, withAlpha(look.Background, 55), true)

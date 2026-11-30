@@ -10,12 +10,17 @@ import (
 // should not look like the accent.
 var lowBattery = color.NRGBA{R: 0xe5, G: 0x48, B: 0x4d, A: 255}
 
-// drawStatus is the row above the clock: signal bars (cellular, or Wi-Fi on
-// a phone with no modem), the network generation, and the battery, centred
-// on cx with its middle at cy.
-func (s *Shell) drawStatus(dst *image.RGBA, look *Look, st Status, cx, cy int) {
+// statusScale: the car's status is read at arm's length, at a glance, so it is
+// drawn nearly twice the phone's size (Android Auto's own is about this big).
+const statusScale = 1.9
+
+// drawStatus is the block above the clock, centred on cx: signal bars
+// (cellular, or Wi-Fi on a phone with no modem) and the network generation
+// on one row with its middle at cy1, the battery and its percentage on the
+// next at cy2. Two rows, because at this size one does not fit the rail.
+func (s *Shell) drawStatus(dst *image.RGBA, look *Look, st Status, cx, cy1, cy2 int) {
 	h := dst.Rect.Dy()
-	u := func(v float64) int { return px(h, v) }
+	u := func(v float64) int { return px(h, v*statusScale) }
 	small := textFace(s.kit, u(14))
 
 	bars := st.Cellular
@@ -23,58 +28,40 @@ func (s *Shell) drawStatus(dst *image.RGBA, look *Look, st Status, cx, cy int) {
 	if bars == nil && st.Wifi != nil {
 		bars, tech = st.Wifi, ""
 	}
-	barW, barGap := u(4), u(2)
-	sigW := 0
 	if bars != nil {
-		sigW = 4*barW + 3*barGap
-	}
-	techW := 0
-	if bars != nil && tech != "" {
-		techW = small.width(tech) + u(3)
-	}
-	batW, batH := u(23), u(12)
-	pct := ""
-	if st.Battery != nil {
-		pct = strconv.Itoa(*st.Battery)
-	}
-	pctW := 0
-	if pct != "" {
-		pctW = small.width(pct) + u(3)
-	}
-	gap := u(8)
-	total := sigW + techW + pctW + batW
-	if sigW > 0 {
-		total += gap
-	}
-	x := cx - total/2
-
-	if bars != nil {
+		barW, barGap := u(4), u(2)
+		sigW := 4*barW + 3*barGap
+		techW := 0
+		if tech != "" {
+			techW = small.width(tech) + u(3)
+		}
+		x := cx - (sigW+techW)/2
 		for i := 0; i < 4; i++ {
 			bh := u(float64(5 + 3*i))
 			c := look.Track
 			if i < *bars {
 				c = look.Ink
 			}
-			r := image.Rect(x, cy+u(7)-bh, x+barW, cy+u(7))
+			r := image.Rect(x, cy1+u(7)-bh, x+barW, cy1+u(7))
 			fillRound(dst, r, barW/3, c)
 			x += barW + barGap
 		}
 		x -= barGap
 		if techW > 0 {
-			small.draw(dst, tech, x+u(3), cy, look.DimInk, false)
-			x += techW
+			small.draw(dst, tech, x+u(3), cy1, look.Ink, false)
 		}
-		x += gap
 	}
 	if st.Battery == nil {
 		return
 	}
-	if pctW > 0 {
-		small.draw(dst, pct, x, cy, look.DimInk, false)
-		x += pctW
-	}
 	level := *st.Battery
-	body := image.Rect(x, cy-batH/2, x+batW-u(2), cy+batH/2)
+	pct := strconv.Itoa(level)
+	batW, batH := u(23), u(12)
+	pctW := small.width(pct) + u(3)
+	x := cx - (pctW+batW)/2
+	small.draw(dst, pct, x, cy2, look.Ink, false)
+	x += pctW
+	body := image.Rect(x, cy2-batH/2, x+batW-u(2), cy2+batH/2)
 	fillRound(dst, body, u(3), look.Outline)
 	inner := body.Inset(u(1.5))
 	fillRound(dst, inner, u(2), look.Background)
@@ -88,7 +75,7 @@ func (s *Shell) drawStatus(dst *image.RGBA, look *Look, st Status, cx, cy int) {
 		c = lowBattery
 	}
 	fillRound(dst, fill, u(1), c)
-	nub := image.Rect(body.Max.X, cy-u(3), body.Max.X+u(2), cy+u(3))
+	nub := image.Rect(body.Max.X, cy2-u(3), body.Max.X+u(2), cy2+u(3))
 	fillRound(dst, nub, u(1), look.Outline)
 	if st.Charging {
 		drawBolt(dst, body, look.Ink)
