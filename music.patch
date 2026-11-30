@@ -1,0 +1,372 @@
+diff --git a/app.go b/app.go
+index c1923fd..d8f4e61 100644
+--- a/app.go
++++ b/app.go
+@@ -40,6 +40,7 @@ type card struct {
+ 	src  player.Source
+ 
+ 	root     fyne.CanvasObject
++	idle     *canvas.Text // d4rkside: full screen, nothing playing
+ 	title    *canvas.Text
+ 	artist   *canvas.Text
+ 	names    *tapPlate
+@@ -83,10 +84,19 @@ func (c *card) build() fyne.CanvasObject {
+ 	c.title.TextSize = 20
+ 	c.artist = canvas.NewText("", colMuted)
+ 	c.artist.TextSize = 16
++	if fullScreen {
++		c.title.TextSize = 26
++		c.artist.TextSize = 21
++	}
+ 	prev := mediaButton(theme.MediaSkipPreviousIcon(), widget.LowImportance, func() { c.control("prev") })
+ 	c.pauseBtn = mediaButton(theme.MediaPauseIcon(), widget.HighImportance, func() { c.control("playpause") })
+ 	next := mediaButton(theme.MediaSkipNextIcon(), widget.LowImportance, func() { c.control("next") })
+-	transport := container.NewGridWithColumns(3, prev, c.pauseBtn, next)
++	var transport fyne.CanvasObject = container.NewGridWithColumns(3, prev, c.pauseBtn, next)
++	if fullScreen {
++		tall := canvas.NewRectangle(color.Transparent)
++		tall.SetMinSize(fyne.NewSize(1, 64))
++		transport = container.NewStack(tall, transport)
++	}
+ 	c.names = newTapPlate(c.title, c.artist, c.openSheet)
+ 	c.coverBG = canvas.NewRectangle(colCover)
+ 	c.coverBG.SetMinSize(fyne.NewSquareSize(cardH))
+@@ -97,11 +107,19 @@ func (c *card) build() fyne.CanvasObject {
+ 	cover := container.NewStack(c.coverBG, c.coverArt, newTapFill(c.openSheet))
+ 	body := container.New(&cardBox{}, cover, c.names, transport)
+ 	plate := canvas.NewRectangle(color.NRGBA{R: 16, G: 20, B: 24, A: 168})
++	if fullScreen {
++		plate.FillColor = color.NRGBA{R: 16, G: 20, B: 24, A: 225}
++		plate.CornerRadius = 14
++	}
+ 	c.root = newDragSink(container.NewStack(plate, body))
+ 	c.root.Hide()
+ 	c.sheet = c.buildSheet()
+ 	c.sheet.Hide()
+-	return container.New(&stage{}, c.root, c.sheet)
++	c.idle = canvas.NewText("Nothing is playing", colMuted)
++	c.idle.TextSize = 24
++	c.idle.Alignment = fyne.TextAlignCenter
++	c.idle.Hide()
++	return container.New(&stage{}, c.root, c.sheet, c.idle)
+ }
+ 
+ func mediaButton(icon fyne.Resource, imp widget.Importance, fn func()) *widget.Button {
+@@ -124,12 +142,24 @@ func (stage) Layout(objs []fyne.CanvasObject, sz fyne.Size) {
+ 		return
+ 	}
+ 	if objs[0] != nil {
+-		cornerCard{}.Layout(objs[:1], sz)
++		if fullScreen {
++			// d4rkside: the whole app area, inside a margin, not a corner.
++			const m = 16
++			objs[0].Move(fyne.NewPos(m, m))
++			objs[0].Resize(fyne.NewSize(sz.Width-2*m, sz.Height-2*m))
++		} else {
++			cornerCard{}.Layout(objs[:1], sz)
++		}
+ 	}
+ 	if len(objs) > 1 && objs[1] != nil {
+ 		objs[1].Move(fyne.NewPos(0, 0))
+ 		objs[1].Resize(sz)
+ 	}
++	if len(objs) > 2 && objs[2] != nil {
++		h := objs[2].MinSize().Height
++		objs[2].Move(fyne.NewPos(0, (sz.Height-h)/2))
++		objs[2].Resize(fyne.NewSize(sz.Width, h))
++	}
+ }
+ 
+ type cornerCard struct{}
+@@ -176,8 +206,12 @@ func (cardBox) Layout(objs []fyne.CanvasObject, sz fyne.Size) {
+ 	objs[0].Move(fyne.NewPos(0, 0))
+ 	objs[0].Resize(fyne.NewSquareSize(h))
+ 	gap := float32(4)
++	right := float32(0)
++	if fullScreen {
++		gap, right = 22, 16
++	}
+ 	x := h + gap
+-	w := sz.Width - x
++	w := sz.Width - x - right
+ 	if w < 1 {
+ 		w = 1
+ 	}
+@@ -213,10 +247,25 @@ func (cardBox) Layout(objs []fyne.CanvasObject, sz fyne.Size) {
+ 	}
+ }
+ 
++// fullScreen (d4rkside): the player fills the app's area (the car shell's
++// rail stays beside it) instead of a card in the corner.
++var fullScreen = true
++
++// uiScale (d4rkside): the card is laid out in pixels for a small head unit.
++// On a 720-line car frame, read at arm's length, it is drawn 1.8 times as
++// big; up to 600 lines it keeps its own size.
++func uiScale(h int) float32 {
++	if h < 600 {
++		return 1
++	}
++	return float32(h) / 400
++}
++
+ func (c *card) draw(dst *image.RGBA) {
+ 	if dst == nil {
+ 		return
+ 	}
++	c.kit.SetScale(uiScale(dst.Rect.Dy()))
+ 	c.kit.Ensure(c.build)
+ 	if cv := c.kit.Canvas(); cv != nil {
+ 		cv.SetPadded(false)
+@@ -280,6 +329,10 @@ func (c *card) apply(tr player.Track, q []player.QueueTrack) {
+ 			c.root.Hide()
+ 			changed = true
+ 		}
++		if fullScreen && c.idle != nil && !c.idle.Visible() {
++			c.idle.Show()
++			changed = true
++		}
+ 		if c.sheetOn {
+ 			c.closeSheet()
+ 			changed = true
+@@ -289,8 +342,12 @@ func (c *card) apply(tr player.Track, q []player.QueueTrack) {
+ 			c.root.Show()
+ 			changed = true
+ 		}
+-		changed = c.setText(c.title, tr.Title) || changed
+-		changed = c.setText(c.artist, tr.Artist) || changed
++		if c.idle != nil && c.idle.Visible() {
++			c.idle.Hide()
++			changed = true
++		}
++		changed = c.setFit(c.title, tr.Title) || changed
++		changed = c.setFit(c.artist, tr.Artist) || changed
+ 		if c.status != tr.Status {
+ 			c.status = tr.Status
+ 			setPlayIcon(c.pauseBtn, tr.Status)
+@@ -329,6 +386,32 @@ func (c *card) apply(tr player.Track, q []player.QueueTrack) {
+ 	}
+ }
+ 
++// setFit (d4rkside) is setText with an ellipsis once the line is wider than
++// the card's text column: drawn bigger, a long title no longer fits whole.
++func (c *card) setFit(tx *canvas.Text, s string) bool {
++	if tx != nil && c.names != nil {
++		if w := c.names.Size().Width; w > 1 {
++			s = ellipsize(s, tx.TextSize, tx.TextStyle, w)
++		}
++	}
++	return c.setText(tx, s)
++}
++
++func ellipsize(s string, size float32, style fyne.TextStyle, maxW float32) string {
++	if fyne.MeasureText(s, size, style).Width <= maxW {
++		return s
++	}
++	r := []rune(s)
++	for len(r) > 0 {
++		r = r[:len(r)-1]
++		t := strings.TrimRight(string(r), " ") + "…"
++		if fyne.MeasureText(t, size, style).Width <= maxW {
++			return t
++		}
++	}
++	return "…"
++}
++
+ func (c *card) setText(tx *canvas.Text, s string) bool {
+ 	if tx == nil || tx.Text == s {
+ 		return false
+diff --git a/app_test.go b/app_test.go
+index fc5d6c7..a5ee8c3 100644
+--- a/app_test.go
++++ b/app_test.go
+@@ -250,8 +250,9 @@ func tapObj(t *testing.T, c *card, obj fyne.CanvasObject) {
+ 	if sz.Width < 1 || sz.Height < 1 {
+ 		t.Fatalf("zero size %v at %v", sz, pos)
+ 	}
+-	x := int(pos.X + sz.Width/2)
+-	y := int(pos.Y + sz.Height/2)
++	sc := c.kit.Scale()
++	x := int((pos.X + sz.Width/2) * sc)
++	y := int((pos.Y + sz.Height/2) * sc)
+ 	c.touch(x, y, 1)
+ 	c.touch(x, y, 0)
+ }
+diff --git a/d4rkside_test.go b/d4rkside_test.go
+new file mode 100644
+index 0000000..14b2b6a
+--- /dev/null
++++ b/d4rkside_test.go
+@@ -0,0 +1,70 @@
++package main
++
++import (
++	"image"
++	"os"
++	"strings"
++	"testing"
++
++	"github.com/cargadgetd/music/internal/player"
++)
++
++// The upstream tests are for the corner card; ours turn full screen on.
++func TestMain(m *testing.M) {
++	fullScreen = false
++	os.Exit(m.Run())
++}
++
++// On a 720-line car frame the card is drawn 1.8 times as big, and a touch on
++// the pause button, in the frame's pixels, still reaches it.
++func TestBigCardOnACarFrame(t *testing.T) {
++	rec := &recSource{tr: player.Track{ID: "/mock/0", Title: "Ghost Signal", Artist: "Mira Vale", Status: "Playing"}}
++	c := newCard()
++	c.mu.Lock()
++	c.src = rec
++	c.mu.Unlock()
++	dst := image.NewRGBA(image.Rect(0, 0, 1280, 720))
++	c.draw(dst)
++	if s := c.kit.Scale(); s < 1.79 || s > 1.81 {
++		t.Fatalf("scale %v, want 1.8", s)
++	}
++	if got := c.root.Size().Height * c.kit.Scale(); got < 190 {
++		t.Fatalf("card %v pixels tall, want about 198", got)
++	}
++	tapObj(t, c, c.pauseBtn)
++	if strings.Join(rec.cmds, ",") != "playpause" {
++		t.Fatalf("cmds %v", rec.cmds)
++	}
++}
++
++// Full screen: the player covers the app's area but its margin, the cover
++// is the player's height, and with nothing playing it says so.
++func TestFullScreenPlayer(t *testing.T) {
++	fullScreen = true
++	defer func() { fullScreen = false }()
++	c := newCard()
++	c.mu.Lock()
++	c.src = idleSource{}
++	c.mu.Unlock()
++	dst := image.NewRGBA(image.Rect(0, 0, 1148, 720))
++	c.draw(dst)
++	if !c.idle.Visible() || c.root.Visible() {
++		t.Fatal("idle line not shown with nothing playing")
++	}
++	rec := &recSource{tr: player.Track{ID: "/mock/0", Title: "Ghost Signal", Artist: "Mira Vale", Status: "Playing"}}
++	c.mu.Lock()
++	c.src = rec
++	c.mu.Unlock()
++	c.draw(dst)
++	if c.idle.Visible() || !c.root.Visible() {
++		t.Fatal("player not shown for a track")
++	}
++	sc := c.kit.Scale()
++	if w := c.root.Size().Width * sc; w < 1148-2*16*sc-2 {
++		t.Fatalf("player %v pixels wide, want the app's width", w)
++	}
++	tapObj(t, c, c.pauseBtn)
++	if strings.Join(rec.cmds, ",") != "playpause" {
++		t.Fatalf("cmds %v", rec.cmds)
++	}
++}
+diff --git a/vendor/github.com/mrcyjanek/cargadgetd_sdk/fynekit/kit.go b/vendor/github.com/mrcyjanek/cargadgetd_sdk/fynekit/kit.go
+index 7c250ab..b927889 100644
+--- a/vendor/github.com/mrcyjanek/cargadgetd_sdk/fynekit/kit.go
++++ b/vendor/github.com/mrcyjanek/cargadgetd_sdk/fynekit/kit.go
+@@ -28,6 +28,7 @@ type Kit struct {
+ 	dragRel     fyne.Position
+ 	dragFrom    fyne.Position
+ 	transparent bool
++	scale       float32 // d4rkside: pixels per Fyne unit (0 = 1)
+ }
+ 
+ func New() *Kit { return &Kit{} }
+@@ -55,13 +56,49 @@ func (k *Kit) Ensure(build func() fyne.CanvasObject) {
+ 	} else {
+ 		c = software.NewCanvas()
+ 	}
+-	c.SetScale(1)
++	c.SetScale(k.factor())
+ 	c.SetPadded(true)
+ 	c.SetContent(build())
+ 	k.canvas = c
+ 	k.dirty = true
+ }
+ 
++// SetScale (d4rkside) draws the widgets s times their size: Fyne lays out
++// in units and paints s pixels each, so text stays sharp. Touches arrive in
++// pixels and are divided back.
++func (k *Kit) SetScale(s float32) {
++	if s < 1 {
++		s = 1
++	}
++	k.mu.Lock()
++	changed := s != k.factor()
++	k.scale = s
++	c := k.canvas
++	if changed {
++		k.dirty = true
++		k.last = nil
++	}
++	k.mu.Unlock()
++	if changed && c != nil {
++		c.SetScale(s)
++	}
++}
++
++// Scale (d4rkside) is the scale SetScale last set.
++func (k *Kit) Scale() float32 {
++	k.mu.Lock()
++	defer k.mu.Unlock()
++	return k.factor()
++}
++
++// factor is the scale; callers hold k.mu or own k.
++func (k *Kit) factor() float32 {
++	if k.scale < 1 {
++		return 1
++	}
++	return k.scale
++}
++
+ func (k *Kit) Canvas() test.WindowlessCanvas {
+ 	k.mu.Lock()
+ 	defer k.mu.Unlock()
+@@ -109,11 +146,12 @@ func (k *Kit) Overlay(dst *image.RGBA) {
+ func (k *Kit) Hits(x, y int) bool {
+ 	k.mu.Lock()
+ 	c := k.canvas
++	s := k.factor()
+ 	k.mu.Unlock()
+ 	if c == nil || c.Content() == nil {
+ 		return false
+ 	}
+-	return hitLeaf(c.Content(), fyne.NewPos(float32(x), float32(y)), fyne.NewPos(0, 0))
++	return hitLeaf(c.Content(), fyne.NewPos(float32(x)/s, float32(y)/s), fyne.NewPos(0, 0))
+ }
+ 
+ func (k *Kit) prepare(w, h int) *image.RGBA {
+@@ -133,7 +171,10 @@ func (k *Kit) prepare(w, h int) *image.RGBA {
+ 	if sizeOK && (paused || !dirty) {
+ 		return last
+ 	}
+-	c.Resize(fyne.NewSize(float32(w), float32(h)))
++	k.mu.Lock()
++	s := k.factor()
++	k.mu.Unlock()
++	c.Resize(fyne.NewSize(float32(w)/s, float32(h)/s))
+ 	// Fyne drops unused widget renderers after 1 minute. Software Capture
+ 	// then CreateRenderer without Layout, and Resize is a no-op at the same
+ 	// size, so icons vanish and labels snap left while hit boxes stay.
+@@ -170,7 +211,10 @@ func hitLeaf(o fyne.CanvasObject, abs, acc fyne.Position) bool {
+ 
+ // Touch maps plugin ABI (0 up, 1 down, 2 move) onto Fyne tap and drag.
+ func (k *Kit) Touch(x, y, action int) {
+-	pos := fyne.NewPos(float32(x), float32(y))
++	k.mu.Lock()
++	s := k.factor()
++	k.mu.Unlock()
++	pos := fyne.NewPos(float32(x)/s, float32(y)/s)
+ 	k.mu.Lock()
+ 	c := k.canvas
+ 	k.mu.Unlock()
