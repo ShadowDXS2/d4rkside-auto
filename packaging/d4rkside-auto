@@ -42,6 +42,28 @@ AA_WIRELESS = "4de17a00-52cb-11e6-bdf4-0800200c9a66"
 MAC = re.compile(r"^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
 
 
+def shell_bus():
+    """The D-Bus session D4RKSHELL runs its apps on. This service is a
+    systemd user unit and so gets the user manager's bus, where no music
+    player is: the car's Music app finds and controls the phone's player
+    (MPRIS) only on the shell's bus, whose address the shell writes to
+    $XDG_RUNTIME_DIR/d4rkside/bus."""
+    run = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    try:
+        with open(os.path.join(run, "d4rkside", "bus")) as f:
+            addr = f.read().strip()
+    except OSError:
+        return None
+    return addr if addr.startswith(("unix:", "tcp:")) else None
+
+
+def daemon_env(bus):
+    env = dict(os.environ)
+    if bus:
+        env["DBUS_SESSION_BUS_ADDRESS"] = bus
+    return env
+
+
 def say(msg):
     print(f"d4rkside-auto: {msg}", flush=True)
 
@@ -334,6 +356,7 @@ class Daemon:
         self.what = None
         self.audio = CarAudio()
         self.restart = False
+        self.bus = None
 
     def follow(self, proc, log):
         """The daemon's output into the log, watching for a car coming and going."""
@@ -366,6 +389,15 @@ class Daemon:
         car_sink(False)
 
     def ensure(self, want):
+        bus = shell_bus()
+        if bus is None and self.bus is None and self.proc is None:
+            # Started at login, before the shell has written its bus: wait for
+            # it (up to 30 s), so the car's Music app finds the phone's player.
+            for _ in range(30):
+                time.sleep(1)
+                bus = shell_bus()
+                if bus:
+                    break
         if want is None:
             if self.what is not None:
                 say("not listening for a car")
@@ -373,7 +405,10 @@ class Daemon:
             self.what = None
             return
         if want == self.what and self.proc and self.proc.poll() is None:
-            return
+            if bus is None or bus == self.bus:
+                return
+            # The shell restarted: its apps, and their players, are on a new bus.
+            say("the shell restarted; restarting cargadgetd on its new bus")
         if want == self.what and self.restart:
             self.restart = False
             time.sleep(1)
@@ -385,11 +420,13 @@ class Daemon:
         log = open(LOG, "w")
         try:
             self.proc = subprocess.Popen([DAEMON], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                         stdin=subprocess.DEVNULL, text=True, bufsize=1, errors="replace")
+                                         stdin=subprocess.DEVNULL, text=True, bufsize=1, errors="replace",
+                                         env=daemon_env(bus))
         except OSError as e:
             say(f"cannot start cargadgetd: {e}")
             self.proc = None
             log.close()
+        self.bus = bus
         if self.proc:
             threading.Thread(target=self.follow, args=(self.proc, log), daemon=True).start()
         if self.proc:
