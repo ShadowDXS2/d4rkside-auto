@@ -280,7 +280,11 @@ func runSession(md *session.MD, usbPace bool) {
 			if pcmChunkMs < 20 {
 				pcmChunkMs = 20
 			}
-			pcmChannels = 1
+			// d4rkside: no longer forced to mono off USB. The head unit
+			// was told the channel count it chose at SDR (stereo on the
+			// F-150), so mono PCM played two samples per frame: twice the
+			// speed and half the time - "chipmunk" and choppy, on wireless
+			// only. audio.channels still overrides.
 		}
 		tickSet := conf.Audio.TickMs > 0
 		if tickSet {
