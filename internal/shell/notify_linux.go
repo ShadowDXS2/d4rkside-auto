@@ -45,6 +45,14 @@ func (s *Shell) watchNotes(stop <-chan struct{}) {
 			"--method", "org.freedesktop.Notifications.GetNotifications",
 			"")
 		if err != nil {
+			// d4rkside: GetNotifications is Sailfish's. A service without
+			// it (D4RKSHELL) will never answer, and asking again every
+			// 750 ms is a process started for nothing; its shell plugin
+			// is told of notifications by the phone's shell instead.
+			if strings.Contains(out, "UnknownMethod") {
+				log.Printf("notify: the notification service has no GetNotifications; left to the shell plugin")
+				return
+			}
 			continue
 		}
 		notes := parseNotificationList(out)
@@ -77,7 +85,9 @@ func (s *Shell) watchNotes(stop <-chan struct{}) {
 		title := displayTitle(*pick)
 		body := strings.TrimSpace(pick.Body)
 		icon := loadNotifyIcon(pick.Icon)
-		log.Printf("notify: %s - %s", title, body)
+		// d4rkside: not the title or the body. A notification is a
+		// message's text or a caller's name, and this log is kept.
+		log.Printf("notify: one shown")
 		s.showNote(title, body, icon)
 	}
 }
@@ -92,7 +102,8 @@ func gdbusNotify(args ...string) (string, error) {
 		if ctx.Err() != nil {
 			return "", fmt.Errorf("gdbus timed out")
 		}
-		return "", err
+		// The output too: it names the D-Bus error.
+		return string(out), err
 	}
 	return string(out), nil
 }
