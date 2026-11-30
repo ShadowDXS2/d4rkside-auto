@@ -22,6 +22,8 @@ type Shell struct {
 	fg      string
 	page    int
 	note    *banner
+	// a touch that began on a banner and dismissed it
+	noteTouch bool
 
 	kit *Kit
 
@@ -58,6 +60,12 @@ type banner struct {
 	title, body string
 	icon        *image.RGBA
 	until       time.Time
+	// From the phone's shell (notes.go): its id there, what kind of thing
+	// it is, and whether it stays until it is withdrawn (the phone ringing).
+	id     uint32
+	kind   string
+	fed    bool
+	sticky bool
 }
 
 const noteHold = 8 * time.Second
@@ -439,40 +447,6 @@ func drawHouse(dst *image.RGBA, r image.Rectangle, c color.NRGBA) {
 	fillRound(dst, image.Rect(r.Min.X+w*24/100, mid, r.Max.X-w*24/100, r.Max.Y-w*16/100), w/16, c)
 }
 
-func (s *Shell) drawBanner(dst *image.RGBA, look *Look, now time.Time) {
-	s.mu.Lock()
-	n := s.note
-	s.mu.Unlock()
-	if n == nil || now.After(n.until) {
-		return
-	}
-	w, h := dst.Rect.Dx(), dst.Rect.Dy()
-	rw := railWidth(w, h)
-	bw := min(px(h, 720), w-rw-px(h, 48))
-	bh := px(h, 92)
-	x0 := rw + (w-rw-bw)/2
-	r := image.Rect(x0, px(h, 18), x0+bw, px(h, 18)+bh)
-	fillRound(dst, r.Add(image.Pt(0, px(h, 3))), s.radius(look, bh), withAlpha(color.NRGBA{A: 255}, 35))
-	fillRound(dst, r, s.radius(look, bh), look.SurfaceHigh)
-	fill(dst, image.Rect(r.Min.X+px(h, 14), r.Min.Y+px(h, 18), r.Min.X+px(h, 19), r.Max.Y-px(h, 18)), look.Accent)
-	x := r.Min.X + px(h, 34)
-	if n.icon != nil {
-		is := px(h, 56)
-		ir := image.Rect(x, r.Min.Y+(bh-is)/2, x+is, r.Min.Y+(bh-is)/2+is)
-		draw.Draw(dst, ir, scaled(n.icon, is), image.Point{}, draw.Over)
-		x = ir.Max.X + px(h, 16)
-	}
-	room := r.Max.X - px(h, 20) - x
-	title := textFace(s.kit, px(h, 24))
-	body := textFace(s.kit, px(h, 19))
-	if n.body == "" {
-		title.draw(dst, title.fit(n.title, room), x, r.Min.Y+bh/2, look.Ink, false)
-		return
-	}
-	title.draw(dst, title.fit(n.title, room), x, r.Min.Y+bh*34/100, look.Ink, false)
-	body.draw(dst, body.fit(n.body, room), x, r.Min.Y+bh*68/100, look.DimInk, false)
-}
-
 func (a *App) paint(w, h int) *image.RGBA {
 	if a.buf == nil || a.buf.Rect.Dx() != w || a.buf.Rect.Dy() != h {
 		a.buf = image.NewRGBA(image.Rect(0, 0, w, h))
@@ -486,6 +460,9 @@ func (a *App) paint(w, h int) *image.RGBA {
 // ---- touch: action 0 up, 1 down, 2 move, in canvas space
 
 func (s *Shell) Touch(x, y, action int) {
+	if s.tapBanner(x, y, action, time.Now()) {
+		return
+	}
 	s.mu.Lock()
 	w, h := s.w, s.h
 	fg := s.fg

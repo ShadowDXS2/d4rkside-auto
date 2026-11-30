@@ -26,6 +26,7 @@ import "C"
 
 import (
 	"image"
+	"sync"
 	"time"
 	"unsafe"
 )
@@ -80,7 +81,11 @@ func copyIcon(p *C.uint8_t, w, h, stride int) *image.RGBA {
 //export cargadgetd_shell_d4rkside_init
 func cargadgetd_shell_d4rkside_init(frameMS, w, h C.int) {
 	shell.Init(int(frameMS), int(w), int(h))
+	// The phone's notifications, from its shell (notes.go).
+	notesOnce.Do(func() { go shell.watchNotes(notesSocket()) })
 }
+
+var notesOnce sync.Once
 
 //export cargadgetd_shell_d4rkside_app
 func cargadgetd_shell_d4rkside_app(id, name *C.char, icon *C.uint8_t, iconW, iconH, iconStride C.int, draw, touch, pause, resume unsafe.Pointer) {
