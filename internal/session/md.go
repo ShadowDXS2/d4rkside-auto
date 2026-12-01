@@ -890,7 +890,7 @@ func (m *MD) handleChannel(channel uint8, flags uint8, msgType uint16, body, ful
 			m.emit(Event{Type: "touch", Channel: channel, Payload: append([]byte{}, full...)})
 			return nil
 		case InputHandshakeResponse:
-			m.log.Printf("input handshake ok")
+			m.log.Printf("input handshake %s (reply=%x)", bindingSaid(body), body)
 			m.emit(Event{Type: "input_ready", Channel: channel})
 			return nil
 		default:
@@ -1593,7 +1593,7 @@ func (m *MD) handleSide(kind string, channel uint8, msgType uint16, body, full [
 			m.emit(Event{Type: "touch", Channel: channel, Payload: append([]byte{}, full...)})
 			return true
 		case InputHandshakeResponse:
-			m.log.Printf("input handshake ok channel=%d", channel)
+			m.log.Printf("input handshake %s channel=%d (reply=%x)", bindingSaid(body), channel, body)
 			return true
 		}
 	case "media_playback":

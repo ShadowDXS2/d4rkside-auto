@@ -16,13 +16,59 @@ func TestHandshakeButtonsAcceptsEverything(t *testing.T) {
 	}
 }
 
-func TestHandshakeButtonsKeepsHUExtras(t *testing.T) {
-	got := handshakeButtons([]int{1, 4, 3, 200})
-	if !containsInt(got, 200) {
-		t.Fatalf("lost HU extra: %v", got)
+// D4RKSIDE: what the car listed is what is asked for. The list is the
+// F-150's own.
+func TestHandshakeButtonsAsksForWhatTheCarListed(t *testing.T) {
+	ford := []int{84, 85, 87, 88, 126, 127, 65537, 65538, 65540}
+	got := handshakeButtons(ford)
+	if len(got) != len(ford) {
+		t.Fatalf("asked for %v, the car listed %v", got, ford)
 	}
-	if !containsInt(got, 87) {
-		t.Fatalf("full set still required: %v", got)
+	for i, c := range ford {
+		if got[i] != c {
+			t.Fatalf("asked for %v, the car listed %v", got, ford)
+		}
+	}
+	// A key the car did not list is not asked for, however well it is known.
+	for _, c := range []int{1, 3, 19, 231} {
+		if containsInt(got, c) {
+			t.Fatalf("asked for %d, which the car does not have: %v", c, got)
+		}
+	}
+}
+
+func TestHandshakeButtonsKeepsACarsOwnKeysAndTidiesTheList(t *testing.T) {
+	// 200 is no key this program knows; the car listed it, so it is the
+	// car's to send. Repeats and nonsense are dropped, and the order is
+	// the numbers' own.
+	got := handshakeButtons([]int{87, 200, 87, 0, -4, 85})
+	want := []int{85, 87, 200}
+	if len(got) != len(want) {
+		t.Fatalf("%v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("%v, want %v", got, want)
+		}
+	}
+	// A list of nothing usable is no list.
+	if all := handshakeButtons([]int{0, -1}); !containsInt(all, 87) || !containsInt(all, 3) {
+		t.Fatalf("no list should ask for everything known: %v", all)
+	}
+}
+
+func TestBindingStatusIsRead(t *testing.T) {
+	if s := bindingSaid([]byte{0x08, 0x00}); s != "ok" {
+		t.Fatalf("status 0: %q", s)
+	}
+	if st, ok := bindingStatus([]byte{0x08, 0x01}); !ok || st != 1 {
+		t.Fatalf("status 1: %v %v", st, ok)
+	}
+	if s := bindingSaid([]byte{0x08, 0x01}); s == "ok" {
+		t.Fatal("a refusal was read as ok")
+	}
+	if s := bindingSaid(nil); s == "ok" {
+		t.Fatal("an empty reply was read as ok")
 	}
 }
 

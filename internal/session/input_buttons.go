@@ -85,27 +85,60 @@ func HuInputName(code int) (string, bool) {
 	return "", false
 }
 
-// handshakeButtons is the set we advertise: every known GAL key, plus any
-// extra codes the HU listed in SDR (vendor / newer keys).
+// handshakeButtons is the set of keys we ask the head unit to send.
+//
+// D4RKSIDE: the keys the head unit listed, and none it did not. Upstream
+// asked for every key it knows whatever the list said. A phone running
+// Android Auto binds what the car advertised, so a car has no reason to have
+// been tried against anything else, and a binding that names keys a head
+// unit does not have is one it may refuse whole. On a Ford F-150
+// (2026-12-01) the list was search, play/pause, next, previous, play, pause
+// and its Media, Navigation and Phone keys; 54 codes were asked for; the
+// handshake was answered; and with Android Auto as the audio source and
+// focus granted, not one key press arrived. What the answer said was not
+// being read (see bindingStatus).
+//
+// A head unit that lists nothing gives nothing to go on, and is asked for
+// everything known, as before.
 func handshakeButtons(hu []int) []int {
-	known := huInputCodes()
-	seen := make(map[int]bool, len(known)+len(hu))
+	seen := make(map[int]bool, len(hu))
 	var out []int
-	add := func(c int) {
+	for _, c := range hu {
 		if c <= 0 || seen[c] {
-			return
+			continue
 		}
 		seen[c] = true
 		out = append(out, c)
 	}
-	for _, c := range known {
-		add(c)
-	}
-	for _, c := range hu {
-		add(c)
+	if len(out) == 0 {
+		out = huInputCodes()
 	}
 	sort.Ints(out)
 	return out
+}
+
+// bindingStatus reads a KeyBindingResponse: its one field is a status, and
+// zero is yes. ok is false for a reply with no status in it.
+func bindingStatus(body []byte) (status int64, ok bool) {
+	v, found := protoVarintField(body, 1)
+	if !found {
+		return 0, false
+	}
+	return int64(v), true
+}
+
+// bindingSaid is the log line for that reply. "ok" used to be printed
+// whatever the head unit had answered.
+func bindingSaid(body []byte) string {
+	status, ok := bindingStatus(body)
+	switch {
+	case !ok:
+		return "no status in the reply"
+	case status == 0:
+		return "ok"
+	default:
+		return "REFUSED, and a head unit that refuses sends no keys"
+	}
 }
 
 // handshakeBody is KeyBindingRequest.keycodes in the packed form LIVI's
