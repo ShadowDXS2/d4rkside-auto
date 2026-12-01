@@ -105,6 +105,26 @@ type d4UI struct {
 	fontPath  string
 	ttf       *opentype.Font
 	hits      []d4Hit
+
+	// The map under fingers (d4rkside_touch.go).
+	shown          time.Time // the zoom keys are up until then
+	keyAt          time.Time // when a zoom key went down
+	lastDraw       time.Time
+	lastH          int
+	glideLeft      float64 // levels of a tap's zoom still to go
+	glideX, glideY float64
+	pendZoom       float64 // a one-finger zoom since the last frame
+	pendX, pendY   float64
+	letGo          bool
+	onMap          bool // a finger is down on the map and has not moved
+	downAt         time.Time
+	downX, downY   int
+	tapAt          time.Time // the last tap on the map, for a second one
+	tapX, tapY     int
+	dbl, dblMoved  bool // the second tap is down; it has become a drag
+	dblY           int
+	onChrome       bool // the finger went down on the app's own card
+	onOurs         bool // or on one of these controls
 }
 
 type d4Hit struct {
@@ -384,7 +404,10 @@ func d4rkOverlay(m *mapsPlugin, dst *image.RGBA) {
 		errText = u.errText
 	}
 	u.mu.Unlock()
-	_, _, kmh, _ := d4carState(m)
+	lat, lon, kmh, have := d4carState(m)
+	// Where the sun is depends on where the car is. Kept in memory, for
+	// that sum and nothing else.
+	d4sky.note(lat, lon, have)
 	rad := func(size int) int { return lk.radius * size / 64 }
 	shadow := color.NRGBA{A: 70}
 	lit := func(id string, c color.NRGBA) color.NRGBA {
@@ -398,6 +421,10 @@ func d4rkOverlay(m *mapsPlugin, dst *image.RGBA) {
 		u.drawSearch(dst, lk, px, rad, lit, query, results, building, kmh)
 		return
 	}
+	// Which way the car faces, over the map whatever else is up.
+	d4compass(m, u, dst, lk, px)
+	d4dash(m, u, dst, lk, px, lit, trip.State, now)
+	d4controls(m, u, dst, lk, px, lit, trip.State, now)
 
 	switch trip.State {
 	case "preview", "routing", "error":
@@ -617,9 +644,14 @@ func d4rkTouch(m *mapsPlugin, x, y, action int) bool {
 			break
 		}
 	}
+	now := time.Now()
+	pressed := ""
 	switch action {
 	case 1:
 		u.down = at
+		if at == "zin" || at == "zout" {
+			pressed, u.keyAt = at, now
+		}
 	case 2:
 		if u.down != at {
 			u.down = ""
@@ -632,13 +664,38 @@ func d4rkTouch(m *mapsPlugin, x, y, action int) bool {
 		}
 		u.down = ""
 	}
+	if action == 1 {
+		u.onChrome, u.onOurs = false, at != ""
+	}
+	onChrome, onOurs := u.onChrome, u.onOurs
 	u.mu.Unlock()
+	switch pressed {
+	case "zin":
+		u.glide(1, -1, -1)
+	case "zout":
+		u.glide(-1, -1, -1)
+	}
 	if tapped != "" {
 		u.tap(m, tapped)
 	}
 	// While searching, the whole screen is the search; otherwise only the
 	// controls, so the map still pans under a finger.
-	return searching || at != ""
+	// A finger that went down on a control stays that control's, wherever
+	// it slides to.
+	if searching || at != "" || onOurs {
+		return true
+	}
+	// The app's own card and time left keep their touches.
+	if action == 1 && m.d.chromeHits(x, y) {
+		u.mu.Lock()
+		u.onChrome = true
+		u.mu.Unlock()
+		return false
+	}
+	if onChrome {
+		return false
+	}
+	return d4mapTouch(m, x, y, action, now)
 }
 
 func (u *d4UI) tap(m *mapsPlugin, id string) {
@@ -702,6 +759,21 @@ func (u *d4UI) tap(m *mapsPlugin, id string) {
 			u.send("/preview", v)
 			return
 		}
+	case id == "look":
+		u.mu.Unlock()
+		now := time.Now()
+		d4sky.choose(d4NextLook(d4sky.asked(now)), now)
+		// Now, and not at the next tick: a key that takes two seconds to
+		// answer gets pressed twice.
+		if d4rkSkyTurned(now) {
+			liveAtlas.drop()
+		}
+		return
+	case id == "follow":
+		u.shown = time.Time{}
+		u.mu.Unlock()
+		d4follow(m.d)
+		return
 	case id == "start":
 		u.mu.Unlock()
 		u.send("/start", nil)

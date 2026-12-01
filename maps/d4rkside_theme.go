@@ -1,13 +1,15 @@
 // D4RKSIDE's addition to cargadgetd_app_maps (MIT), dropped into its tree by
 // device/cheetah/58-auto.sh: the map wears the phone's theme.
 //
-// The colours come from the kit D4RKSHELL writes on every theme change
-// (~/.cache/d4rkside/car/palette.json, shell/crates/comp/src/carkit.rs):
-// land is the backdrop, buildings a surface, roads the theme's neutrals
-// (brighter by importance), water and parks the backdrop leaning blue and
-// green. The route and the car arrow are the accent. A changed kit drops
-// the tile cache (it holds geometry with colour baked in) and the plates
-// rebuild from local tiles.
+// The kit D4RKSHELL writes on every theme change
+// (~/.cache/d4rkside/car/palette.json, shell/crates/comp/src/carkit.rs)
+// colours D4RKSIDE's own controls on the map, and gives the map one thing:
+// the accent, for the route and the car arrow. The map's land and roads are
+// its own, a day look and a night look (d4rkside_day.go), because a theme
+// chosen for a phone in the hand is not one that can be read through a
+// windscreen. A changed kit, or day turning to night, drops the tile cache
+// (it holds geometry with colour baked in) and the plates rebuild from
+// local tiles.
 //
 // Also the credit the OpenMapTiles/OpenStreetMap data asks for, bottom right.
 
@@ -93,42 +95,22 @@ func d4rkMix(a, b color.NRGBA, t float64) color.NRGBA {
 	return color.NRGBA{R: m(a.R, b.R), G: m(a.G, b.G), B: m(a.B, b.B), A: 255}
 }
 
-// d4rkApply sets the map's colours from a palette.
+// d4rkApply takes the phone's palette: its colours for the controls, and
+// its accent for the map.
 func d4rkApply(p d4rkPalette) {
 	dark := p.Mode != "light"
-	bg := d4rkHex(p.Background, colLand)
-	surface := d4rkHex(p.Surface, colBldg)
+	bg := d4rkHex(p.Background, d4look.bg)
+	surface := d4rkHex(p.Surface, d4look.surface)
 	high := d4rkHex(p.SurfaceHi, surface)
-	track := d4rkHex(p.Track, colRoadMinor)
-	accent := d4rkHex(p.Accent, colRoadMajor)
-	ink := d4rkHex(p.Ink, colFG)
-	water := color.NRGBA{R: 0x3a, G: 0x78, B: 0xd8, A: 255}
-	green := color.NRGBA{R: 0x3c, G: 0x9a, B: 0x50, A: 255}
-	lean := 0.22
-	if !dark {
-		lean = 0.30
-	}
-
-	outline := d4rkHex(p.Outline, colRoadMid)
+	track := d4rkHex(p.Track, d4look.track)
+	accent := d4rkHex(p.Accent, d4look.accent)
+	ink := d4rkHex(p.Ink, d4look.ink)
+	outline := d4rkHex(p.Outline, d4look.outline)
+	// Asked before the lock: it reads the app's settings.
+	day := d4sky.isDay(time.Now())
 	d4rkMu.Lock()
 	defer d4rkMu.Unlock()
-	colLand = bg
-	colBldg = surface
-	if !dark {
-		colBldg = high
-	}
-	colWater = d4rkMix(bg, water, lean)
-	colPark = d4rkMix(bg, green, lean*0.8)
-	// Roads are the neutrals, brightest for the biggest; the accent is kept
-	// for what matters while driving: the route and the car.
-	colRoadMinor = track
-	colRoadMid = outline
-	colRoadMajor = d4rkMix(outline, ink, 0.45)
-	colRoute = accent
-	colLime = accent
-	colArrowEdge = bg
-	colFG = ink
-	d4rkInk = ink
+	d4rkPaintMap(day, bg, accent, dark)
 	radius := p.Radius
 	if radius <= 0 || radius > 64 {
 		radius = 16
@@ -163,6 +145,11 @@ func init() {
 	stamp, _ := d4rkLoad()
 	go func() {
 		for range time.Tick(2 * time.Second) {
+			// The sun going down, or the driver pressing the key, is a new
+			// set of colours as much as a new palette is.
+			if d4rkSkyTurned(time.Now()) {
+				liveAtlas.drop()
+			}
 			info, err := os.Stat(filepath.Join(d4rkKit(), "palette.json"))
 			if err != nil || info.ModTime().Equal(stamp) {
 				continue
