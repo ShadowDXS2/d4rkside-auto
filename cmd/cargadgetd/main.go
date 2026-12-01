@@ -416,6 +416,7 @@ func runSession(md *session.MD, usbPace bool) {
 		publishNowPlaying(md, ui)
 		go func() {
 			var touchN uint64
+			sawFingers := false
 			for ev := range md.Events {
 				if ev.Type == "huinput" {
 					name := string(ev.Payload)
@@ -428,8 +429,14 @@ func runSession(md *session.MD, usbPace bool) {
 					continue
 				}
 				if ev.Channel == md.InputCh {
-					t, ok := session.ParseTouch(ev.Payload)
+					many, ok := session.ParseTouches(ev.Payload)
 					if ok {
+						first := many.Fingers[0]
+						t := session.Touch{X: first.X, Y: first.Y, Action: many.Action}
+						if n := len(many.Fingers); n > 1 && !sawFingers {
+							sawFingers = true
+							log.Printf("touch: the head unit reports %d fingers at once", n)
+						}
 						act, ok := shell.MapTouch(t.Action)
 						if !ok {
 							touchN++
@@ -443,7 +450,12 @@ func runSession(md *session.MD, usbPace bool) {
 								log.Printf("touch #%d aa=%d,%d action=%d → ui=%d,%d act=%d (in=%dx%d codec=%dx%d)",
 									touchN, t.X, t.Y, t.Action, x, y, act, inW, inH, vw, vh)
 							}
-							ui.Touch(uint32(x), uint32(y), act)
+							pts := make([]int32, 0, 3*len(many.Fingers))
+							for _, f := range many.Fingers {
+								fx, fy := session.MapTouch(int(f.X), int(f.Y), ox, oy, cw, ch, vw, vh, inW, inH)
+								pts = append(pts, int32(f.ID), int32(fx), int32(fy))
+							}
+							ui.Touches(pts, act, many.Index, uint32(x), uint32(y))
 						}
 					}
 				}

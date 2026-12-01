@@ -31,6 +31,51 @@ func ParseTouch(msg []byte) (Touch, bool) {
 	return Touch{X: uint32(x), Y: uint32(y), Action: int(action)}, true
 }
 
+// Finger is one finger on the head unit's glass.
+type Finger struct {
+	ID   int
+	X, Y uint32
+}
+
+// Touches is a whole TouchEvent: every finger down at that moment, and which
+// one the action is about.
+type Touches struct {
+	Fingers []Finger
+	Action  int // as Touch.Action
+	Index   int // the entry of Fingers that came down or lifted
+}
+
+// ParseTouches is ParseTouch for a head unit that reports more than one
+// finger. A TouchEvent lists each as a pointer (x=1, y=2, id=3), with the
+// index of the one that changed in field 2.
+func ParseTouches(msg []byte) (Touches, bool) {
+	body := msg
+	if len(msg) >= 2 && msg[0] == 0x80 && msg[1] == 0x01 {
+		body = msg[2:]
+	}
+	te, ok := protoBytesField(body, 3)
+	if !ok {
+		return Touches{}, false
+	}
+	var out Touches
+	for _, loc := range protoBytesFields(te, 1) {
+		x, _ := protoVarintField(loc, 1)
+		y, _ := protoVarintField(loc, 2)
+		id, _ := protoVarintField(loc, 3)
+		out.Fingers = append(out.Fingers, Finger{ID: int(id), X: uint32(x), Y: uint32(y)})
+	}
+	if len(out.Fingers) == 0 {
+		return Touches{}, false
+	}
+	action, _ := protoVarintField(te, 3)
+	index, _ := protoVarintField(te, 2)
+	out.Action = int(action)
+	if int(index) < len(out.Fingers) {
+		out.Index = int(index)
+	}
+	return out, true
+}
+
 func protoBytesFields(b []byte, field int) [][]byte {
 	var out [][]byte
 	i := 0

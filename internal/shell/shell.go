@@ -56,7 +56,7 @@ type Shell struct {
 
 	noteStop         chan struct{}
 	pendingApps      []*App
-	pendingTouch     [][3]int
+	pendingTouch     []touchEv
 	pendingNotes     []pendingNote
 	pendingKeys      []keyEv
 	pendingShellKeys []keyEv
@@ -426,14 +426,38 @@ func (s *Shell) Has(id string) bool {
 	return ok
 }
 
+// touchEv is one touch on its way to the shell: the single point every shell
+// takes, and every finger for a shell that exports _touches.
+type touchEv struct {
+	x, y, action int
+	pts          []int32 // id, x, y for each finger; nil when only the point is known
+	index        int
+}
+
+// manyTouch is a shell surface that can take every finger.
+type manyTouch interface {
+	touches(pts []int32, action, index int) bool
+}
+
 // Touch queues a canvas-space event for the shell. Flushed on the shell draw goroutine.
 func (s *Shell) Touch(x, y uint32, action int) {
+	s.queueTouch(touchEv{x: int(x), y: int(y), action: action})
+}
+
+// Touches is Touch with every finger on the glass: pts is id, x, y for each,
+// index the one that came down or lifted. x, y is the point a shell without
+// _touches is given, as before.
+func (s *Shell) Touches(pts []int32, action, index int, x, y uint32) {
+	s.queueTouch(touchEv{x: int(x), y: int(y), action: action, pts: append([]int32(nil), pts...), index: index})
+}
+
+func (s *Shell) queueTouch(t touchEv) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return
 	}
-	s.pendingTouch = append(s.pendingTouch, [3]int{int(x), int(y), action})
+	s.pendingTouch = append(s.pendingTouch, t)
 	if len(s.pendingTouch) > 256 {
 		s.pendingTouch = s.pendingTouch[len(s.pendingTouch)-256:]
 	}
@@ -600,8 +624,12 @@ func (s *Shell) paintPlug(plug shellSurface, buf *image.RGBA) {
 	for _, a := range apps {
 		plug.pushApp(a)
 	}
+	many, _ := plug.(manyTouch)
 	for _, t := range touches {
-		plug.touch(t[0], t[1], t[2])
+		if many != nil && len(t.pts) >= 3 && many.touches(t.pts, t.action, t.index) {
+			continue
+		}
+		plug.touch(t.x, t.y, t.action)
 	}
 	for _, n := range notes {
 		plug.notif(n.title, n.body, n.icon)
@@ -703,7 +731,7 @@ func (s *Shell) takeApps() []*App {
 	return as
 }
 
-func (s *Shell) takeTouches() [][3]int {
+func (s *Shell) takeTouches() []touchEv {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ts := s.pendingTouch

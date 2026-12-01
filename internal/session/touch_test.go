@@ -39,3 +39,43 @@ func TestParseLiviTouch(t *testing.T) {
 		t.Fatalf("%+v %v", touch, ok)
 	}
 }
+
+// A pinch: two fingers down, the second one just landed.
+func TestParseTouchesKeepsEveryFinger(t *testing.T) {
+	finger := func(x, y, id byte) []byte {
+		loc := []byte{0x08, x, 0x10, y, 0x18, id}
+		return append([]byte{0x0a, byte(len(loc))}, loc...)
+	}
+	te := append(finger(10, 20, 0), finger(60, 70, 1)...)
+	te = append(te, 0x10, 0x01) // the one that changed
+	te = append(te, 0x18, 0x05) // PointerDown
+	msg := append([]byte{0x80, 0x01, 0x1a, byte(len(te))}, te...)
+
+	got, ok := session.ParseTouches(msg)
+	if !ok || len(got.Fingers) != 2 {
+		t.Fatalf("%+v %v", got, ok)
+	}
+	if got.Fingers[0] != (session.Finger{ID: 0, X: 10, Y: 20}) || got.Fingers[1] != (session.Finger{ID: 1, X: 60, Y: 70}) {
+		t.Fatalf("fingers %+v", got.Fingers)
+	}
+	if got.Action != 5 || got.Index != 1 {
+		t.Fatalf("action %d index %d", got.Action, got.Index)
+	}
+	// What a single-finger shell is given has not changed.
+	one, ok := session.ParseTouch(msg)
+	if !ok || one.X != 10 || one.Y != 20 || one.Action != 5 {
+		t.Fatalf("first finger %+v %v", one, ok)
+	}
+	// An index past the fingers is not trusted.
+	te[len(te)-3] = 9
+	msg = append([]byte{0x80, 0x01, 0x1a, byte(len(te))}, te...)
+	if got, _ := session.ParseTouches(msg); got.Index != 0 {
+		t.Fatalf("index %d", got.Index)
+	}
+}
+
+func TestParseTouchesNeedsAFinger(t *testing.T) {
+	if _, ok := session.ParseTouches([]byte{0x80, 0x01, 0x1a, 0x02, 0x18, 0x00}); ok {
+		t.Fatal("a touch with no finger parsed")
+	}
+}

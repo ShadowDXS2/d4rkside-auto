@@ -21,6 +21,7 @@ void cg_shell_notif(struct cg_shell_syms *s, const char *title, const char *body
 	const uint8_t *icon, int iw, int ih, int istride);
 void cg_shell_draw(struct cg_shell_syms *s, uint32_t *rgba, int w, int h, int stride, int64_t now_ms);
 void cg_shell_touch(struct cg_shell_syms *s, int x, int y, int action);
+int cg_shell_touches(struct cg_shell_syms *s, const int32_t *pts, int n, int action, int index);
 void cg_shell_huinput(struct cg_shell_syms *s, const char *event, int pressed);
 void cg_shell_gps_fix(struct cg_shell_syms *s, int has_pos, double lat, double lon, double acc_m,
 	int has_speed, int kmh, int has_course, double course, const char *err);
@@ -124,6 +125,15 @@ func (p *shellPlug) draw(dst *image.RGBA, now time.Time) {
 
 func (p *shellPlug) touch(x, y, action int) {
 	C.cg_shell_touch(p.syms, C.int(x), C.int(y), C.int(action))
+}
+
+// touches hands the shell every finger, when it exports _touches. It reports
+// false for a shell that does not, and the caller falls back to touch.
+func (p *shellPlug) touches(pts []int32, action, index int) bool {
+	if len(pts) < 3 {
+		return false
+	}
+	return C.cg_shell_touches(p.syms, (*C.int32_t)(unsafe.Pointer(&pts[0])), C.int(len(pts)/3), C.int(action), C.int(index)) != 0
 }
 
 func (p *shellPlug) huinput(event string, pressed int) {

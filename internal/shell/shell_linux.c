@@ -22,6 +22,7 @@ struct cg_shell_syms {
 	void (*notif)(const char *, const char *, const uint8_t *, int, int, int);
 	void (*draw)(uint32_t *, int, int, int, int64_t);
 	void (*touch)(int, int, int);
+	void (*touches)(const int32_t *, int, int, int);
 	void (*huinput)(const char *, int);
 	void (*gps_fix)(int, double, double, double, int, int, int, double, const char *);
 	void (*gps_sat)(int, const char *, const char *, const char *, const char *, const char *);
@@ -66,6 +67,7 @@ struct cg_shell_syms *cg_shell_load(void *h, const char *id, char **err)
 		cargadgetd_app_draw_fn, cargadgetd_app_touch_fn,
 		cargadgetd_app_ctrl_fn, cargadgetd_app_ctrl_fn))shell_dlsym(h, id, "app");
 	out->notif = (void (*)(const char *, const char *, const uint8_t *, int, int, int))shell_dlsym(h, id, "notif");
+	out->touches = (void (*)(const int32_t *, int, int, int))shell_dlsym(h, id, "touches");
 	out->huinput = (void (*)(const char *, int))shell_dlsym(h, id, "huinput");
 	out->gps_fix = (void (*)(int, double, double, double, int, int, int, double, const char *))shell_dlsym(h, id, "gps_fix");
 	out->gps_sat = (void (*)(int, const char *, const char *, const char *, const char *, const char *))shell_dlsym(h, id, "gps_sat");
@@ -108,6 +110,14 @@ void cg_shell_touch(struct cg_shell_syms *s, int x, int y, int action)
 {
 	if (s && s->touch)
 		s->touch(x, y, action);
+}
+
+int cg_shell_touches(struct cg_shell_syms *s, const int32_t *pts, int n, int action, int index)
+{
+	if (!s || !s->touches)
+		return 0;
+	s->touches(pts, n, action, index);
+	return 1;
 }
 
 void cg_shell_huinput(struct cg_shell_syms *s, const char *event, int pressed)

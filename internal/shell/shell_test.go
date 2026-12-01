@@ -396,3 +396,48 @@ func TestGPSCloseReleasesSource(t *testing.T) {
 		t.Fatal("gps source still held")
 	}
 }
+
+// touchPlug records what a shell is handed. many is a shell with _touches.
+type touchPlug struct {
+	recPlug
+	many   bool
+	single [][3]int
+	multi  [][]int32
+	index  []int
+}
+
+func (p *touchPlug) touch(x, y, action int) { p.single = append(p.single, [3]int{x, y, action}) }
+func (p *touchPlug) touches(pts []int32, action, index int) bool {
+	if !p.many {
+		return false
+	}
+	p.multi = append(p.multi, append([]int32{int32(action)}, pts...))
+	p.index = append(p.index, index)
+	return true
+}
+
+func TestEveryFingerReachesAShellThatTakesThem(t *testing.T) {
+	s := New(800, 480, 48000, 2)
+	plug := &touchPlug{many: true}
+	s.Touches([]int32{0, 100, 200}, 1, 0, 100, 200)
+	s.Touches([]int32{0, 100, 200, 1, 300, 220}, 1, 1, 100, 200)
+	s.Touch(5, 6, 0)
+	s.paintPlug(plug, image.NewRGBA(image.Rect(0, 0, 8, 8)))
+	if len(plug.multi) != 2 || len(plug.multi[1]) != 7 || plug.multi[1][4] != 1 || plug.multi[1][5] != 300 || plug.index[1] != 1 {
+		t.Fatalf("fingers %v index %v", plug.multi, plug.index)
+	}
+	// A touch with only a point still arrives as one.
+	if len(plug.single) != 1 || plug.single[0] != [3]int{5, 6, 0} {
+		t.Fatalf("single %v", plug.single)
+	}
+}
+
+func TestAShellWithoutFingersGetsThePointAsBefore(t *testing.T) {
+	s := New(800, 480, 48000, 2)
+	plug := &touchPlug{}
+	s.Touches([]int32{0, 100, 200, 1, 300, 220}, 1, 1, 100, 200)
+	s.paintPlug(plug, image.NewRGBA(image.Rect(0, 0, 8, 8)))
+	if len(plug.multi) != 0 || len(plug.single) != 1 || plug.single[0] != [3]int{100, 200, 1} {
+		t.Fatalf("single %v multi %v", plug.single, plug.multi)
+	}
+}

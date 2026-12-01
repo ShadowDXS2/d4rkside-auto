@@ -23,6 +23,11 @@ extern "C" {
  *   void        cargadgetd_app_<id>_init(const struct cargadgetd_host *host);
  *   void        cargadgetd_app_<id>_draw(uint32_t *rgba, int w, int h, int stride_bytes);
  *   void        cargadgetd_app_<id>_touch(int x, int y, int action); // 0 up, 1 down, 2 move
+ *   void        cargadgetd_app_<id>_touches(const int32_t *pts, int n, int action, int index);
+ *               // optional; every finger, from a shell that passes them on
+ *               // (the host hands shells cargadgetd_shell_<id>_touches; see
+ *               // cg_shell.h for pts, action and index). Such a shell finds
+ *               // this symbol itself and calls it in place of touch.
  *   void        cargadgetd_app_<id>_pause(void);
  *   void        cargadgetd_app_<id>_resume(void);
  *   void        cargadgetd_app_<id>_stop(void); // optional; host Close / plugin unload

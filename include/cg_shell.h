@@ -21,6 +21,11 @@ extern "C" {
  *   void cargadgetd_shell_<id>_draw(uint32_t *rgba, int w, int h, int stride,
  *       int64_t now_unix_ms);
  *   void cargadgetd_shell_<id>_touch(int x, int y, int action);
+ *   void cargadgetd_shell_<id>_touches(const int32_t *pts, int n, int action,
+ *       int index); // optional; every finger. pts is n triplets id, x, y:
+ *       all the fingers on the glass, the one this is about included. action
+ *       as touch; index is the triplet that came down or lifted. A shell that
+ *       exports it is given this and not touch, when the head unit says.
  *   void cargadgetd_shell_<id>_huinput(const char *event, int pressed);
  *   void cargadgetd_shell_<id>_gps_fix(int has_pos, double lat, double lon,
  *       double acc_m, int has_speed, int kmh, int has_course, double course,
