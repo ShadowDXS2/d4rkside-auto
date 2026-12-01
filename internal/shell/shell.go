@@ -62,11 +62,15 @@ type Shell struct {
 	pendingShellKeys []keyEv
 	pendingShellGPS  []shellGPSEv
 
-	gpsSrc   gps.Source
-	gpsStop  chan struct{}
-	gpsDone  chan struct{}
-	gpsHave  bool
-	gpsGen   int
+	gpsSrc  gps.Source
+	gpsStop chan struct{}
+	gpsDone chan struct{}
+	gpsHave bool
+	gpsGen  int
+	// The sky as last told, and which apps have had it.
+	skyDoc   string
+	skyGen   int
+	skySent  map[*App]int
 	gpsLast  gps.Fix
 	gpsNotes []gps.SatNote
 	gpsShell []gps.SatNote

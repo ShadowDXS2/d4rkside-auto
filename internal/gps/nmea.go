@@ -15,6 +15,7 @@ import (
 	"math"
 	"net"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,11 +44,15 @@ type nmeaSource struct {
 	// notes reuses the GeoClue backend's lock/drop bookkeeping.
 	notes   geoclueSource
 	pending []SatNote
-	conn    net.Conn
-	stop    chan struct{}
-	done    chan struct{}
-	once    sync.Once
-	warned  bool
+	// What the last sentences said about the fix itself, for Sky.
+	mode             int
+	pdop, hdop, vdop float64
+	utcDate, utcTime string // ddmmyy, hhmmss
+	conn             net.Conn
+	stop             chan struct{}
+	done             chan struct{}
+	once             sync.Once
+	warned           bool
 }
 
 func openNMEA() Source {
@@ -142,6 +147,10 @@ func nmeaPRN(talker string, prn int) int {
 		if prn < 200 {
 			return prn + 200
 		}
+		// Some receivers number BeiDou from 401.
+		if prn > 400 && prn <= 463 {
+			return prn - 200
+		}
 	case "QZ", "GQ":
 		if prn < 193 {
 			return prn + 192
@@ -196,6 +205,11 @@ func (s *nmeaSource) line(text string, now time.Time) {
 			s.fix.HasSpeed = false
 			s.fix.HasCourse = false
 			s.fix.Err = "no gps"
+			// Still searching: the satellites it can hear are worth showing.
+			sky := s.epoch(now)
+			sky.Mode = 0
+			sky.UTC = nmeaUTC(s.utcDate, s.utcTime)
+			s.fix.Sky = sky
 			return
 		}
 		lat, ok1 := nmeaDeg(p[2], p[3])
@@ -207,8 +221,30 @@ func (s *nmeaSource) line(text string, now time.Time) {
 		s.fix.HasPos, s.fix.Lat, s.fix.Lon = true, lat, lon
 		s.fix.AccM = math.Max(hdop, 0.5) * nmeaUERE
 		s.fix.Err = ""
-		s.epoch(now)
+		sky := s.epoch(now)
+		sky.Quality = nmeaQuality(p[6])
+		if hdop > 0 && sky.HDOP == 0 {
+			sky.HDOP = hdop
+		}
+		if len(p) > 9 {
+			if alt, err := strconv.ParseFloat(p[9], 64); err == nil {
+				sky.HasAlt, sky.AltM = true, alt
+			}
+		}
+		if len(p) > 11 {
+			if sep, err := strconv.ParseFloat(p[11], 64); err == nil {
+				sky.HasGeoid, sky.GeoidM = true, sep
+			}
+		}
+		if len(p[1]) >= 6 {
+			s.utcTime = p[1][:6]
+		}
+		sky.UTC = nmeaUTC(s.utcDate, s.utcTime)
+		s.fix.Sky = sky
 	case "RMC":
+		if len(p) > 9 && len(p[9]) == 6 && len(p[1]) >= 6 {
+			s.utcDate, s.utcTime = p[9], p[1][:6]
+		}
 		if len(p) < 9 || p[2] != "A" {
 			return
 		}
@@ -234,6 +270,12 @@ func (s *nmeaSource) line(text string, now time.Time) {
 				s.used[nmeaPRN(sys, n)] = true
 			}
 		}
+		s.mode, _ = strconv.Atoi(p[2])
+		if len(p) > 17 {
+			s.pdop, _ = strconv.ParseFloat(p[15], 64)
+			s.hdop, _ = strconv.ParseFloat(p[16], 64)
+			s.vdop, _ = strconv.ParseFloat(p[17], 64)
+		}
 	case "GSV":
 		for i := 4; i+3 < len(p); i += 4 {
 			n, err := strconv.Atoi(p[i])
@@ -246,9 +288,41 @@ func (s *nmeaSource) line(text string, now time.Time) {
 	}
 }
 
+// nmeaQuality is GGA's fix quality as a word.
+func nmeaQuality(q string) string {
+	switch q {
+	case "1":
+		return "GPS"
+	case "2":
+		return "DGPS"
+	case "3":
+		return "PPS"
+	case "4":
+		return "RTK"
+	case "5":
+		return "RTK float"
+	case "6":
+		return "Estimated"
+	}
+	return ""
+}
+
+// nmeaUTC is ddmmyy and hhmmss as RFC 3339, empty until both are known.
+func nmeaUTC(date, clock string) string {
+	if len(date) != 6 || len(clock) < 6 {
+		return ""
+	}
+	t, err := time.Parse("020106 150405", date+" "+clock[:6])
+	if err != nil {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
 // epoch runs once per fix: the satellites of this second become lock/drop
-// notes, then the used list starts over for the next second.
-func (s *nmeaSource) epoch(now time.Time) {
+// notes and the Sky it returns, then the used list starts over for the next
+// second.
+func (s *nmeaSource) epoch(now time.Time) *Sky {
 	var f satFix
 	for prn, sat := range s.sats {
 		if now.Sub(sat.seen) > 5*time.Second {
@@ -267,6 +341,16 @@ func (s *nmeaSource) epoch(now time.Time) {
 		s.pending = s.pending[len(s.pending)-16:]
 	}
 	s.used = map[int]bool{}
+	sky := &Sky{Mode: s.mode, Used: f.used, Visible: f.visible, PDOP: s.pdop, HDOP: s.hdop, VDOP: s.vdop, Sats: []SkySat{}}
+	if sky.Mode < 2 && f.used > 0 {
+		sky.Mode = 2
+	}
+	sort.Slice(f.birds, func(i, j int) bool { return f.birds[i].prn < f.birds[j].prn })
+	for _, b := range f.birds {
+		name, network, country := satMeta(b.prn)
+		sky.Sats = append(sky.Sats, SkySat{PRN: b.prn, Name: name, System: network, Flag: flagCode(country), El: b.el, Az: b.az, SNR: b.snr, Used: b.used})
+	}
+	return sky
 }
 
 func (s *nmeaSource) set(f Fix) {

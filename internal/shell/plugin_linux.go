@@ -26,6 +26,8 @@ void *cg_nowplaying_sym(void *h, const char *app);
 int cg_call_nowplaying(void *fn, struct cargadgetd_nowplaying *out);
 void *cg_gps_fix_sym(void *h, const char *app);
 void *cg_gps_sat_sym(void *h, const char *app);
+void *cg_gps_sky_sym(void *h, const char *app);
+void cg_call_gps_sky(void *fn, const char *doc);
 void cg_call_gps_fix(void *fn, int has_pos, double lat, double lon, double acc_m,
 	int has_speed, int kmh, int has_course, double course, const char *err);
 void cg_call_gps_sat(void *fn, int gain, const char *kicker, const char *title,
@@ -96,6 +98,7 @@ type soRunner struct {
 
 	gpsLook          bool
 	gpsFixFn, gpsSat unsafe.Pointer
+	gpsSky           unsafe.Pointer
 
 	npLook bool
 	npFn   unsafe.Pointer
@@ -254,6 +257,21 @@ func (r *soRunner) GPSSat(gain int, kicker, title, sub, detail, flag string) {
 	C.cg_call_gps_sat(fn, C.int(gain), ck, ct, cs, cd, cf)
 }
 
+// GPSSky hands an app that exports gps_sky the satellites in view and the
+// state of the fix, as JSON (gps.Sky). There is no position in it.
+func (r *soRunner) GPSSky(doc string) {
+	r.gpsFn(true)
+	r.mu.Lock()
+	fn := r.gpsSky
+	r.mu.Unlock()
+	if fn == nil || doc == "" {
+		return
+	}
+	cdoc := C.CString(doc)
+	defer C.free(unsafe.Pointer(cdoc))
+	C.cg_call_gps_sky(fn, cdoc)
+}
+
 func (r *soRunner) gpsFn(fix bool) unsafe.Pointer {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -262,6 +280,7 @@ func (r *soRunner) gpsFn(fix bool) unsafe.Pointer {
 		capp := C.CString(r.id)
 		r.gpsFixFn = C.cg_gps_fix_sym(r.lib, capp)
 		r.gpsSat = C.cg_gps_sat_sym(r.lib, capp)
+		r.gpsSky = C.cg_gps_sky_sym(r.lib, capp)
 		C.free(unsafe.Pointer(capp))
 	}
 	if fix {

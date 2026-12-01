@@ -38,6 +38,44 @@ func (n SatNote) Flash() string {
 	return verb + " " + n.Title + " " + net
 }
 
+// Sky is what the receiver can see and how good its fix is. It holds no
+// position: a satellite screen can show all of it, and it is never logged.
+type Sky struct {
+	// Mode is 0 with no fix, 2 for a fix without height, 3 with.
+	Mode int `json:"mode"`
+	// Quality is the receiver's own word for the fix: GPS, DGPS, RTK...
+	Quality string `json:"quality,omitempty"`
+	Used    int    `json:"used"`
+	Visible int    `json:"visible"`
+	// Dilution of precision, 0 when the receiver did not say.
+	PDOP float64 `json:"pdop,omitempty"`
+	HDOP float64 `json:"hdop,omitempty"`
+	VDOP float64 `json:"vdop,omitempty"`
+	// AltM is metres above mean sea level; GeoidM is how far that sea level
+	// is from the ellipsoid there.
+	HasAlt   bool    `json:"has_alt,omitempty"`
+	AltM     float64 `json:"alt_m,omitempty"`
+	HasGeoid bool    `json:"has_geoid,omitempty"`
+	GeoidM   float64 `json:"geoid_m,omitempty"`
+	// UTC is the satellites' clock, RFC 3339, empty until the receiver has
+	// the date as well as the time.
+	UTC  string   `json:"utc,omitempty"`
+	Sats []SkySat `json:"sats"`
+}
+
+// SkySat is one satellite in view. El and Az are degrees, SNR is dB-Hz and 0
+// when it is not being tracked.
+type SkySat struct {
+	PRN    int    `json:"prn"`
+	Name   string `json:"name"`
+	System string `json:"system"`
+	Flag   string `json:"flag,omitempty"`
+	El     int    `json:"el"`
+	Az     int    `json:"az"`
+	SNR    int    `json:"snr"`
+	Used   bool   `json:"used"`
+}
+
 // Fix is one snapshot. HasSpeed is false until two positions can be differenced,
 // and whenever the backend has no fix. Notes are satellite lock/drop events
 // since the previous Snapshot. Position, satellites, and velocity are also
@@ -55,6 +93,8 @@ type Fix struct {
 	AccM      float64
 	HasCourse bool
 	Course    float64
+	// Sky is nil from a backend that does not know it.
+	Sky *Sky
 }
 
 // Source is one GPS backend. Snapshot must not block. Close stops any

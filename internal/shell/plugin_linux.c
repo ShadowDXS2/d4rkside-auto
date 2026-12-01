@@ -192,6 +192,21 @@ void *cg_gps_sat_sym(void *h, const char *app)
 	return cg_app_sym(h, app, "gps_sat");
 }
 
+void *cg_gps_sky_sym(void *h, const char *app)
+{
+	return cg_app_sym(h, app, "gps_sky");
+}
+
+void cg_call_gps_sky(void *fn, const char *doc)
+{
+	void (*f)(const char *);
+
+	if (!fn || !doc)
+		return;
+	f = fn;
+	f(doc);
+}
+
 void cg_call_gps_fix(void *fn, int has_pos, double lat, double lon, double acc_m,
 	int has_speed, int kmh, int has_course, double course, const char *err)
 {

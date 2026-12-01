@@ -72,3 +72,78 @@ func TestPRNsLandWhereSatMetaLooks(t *testing.T) {
 		}
 	}
 }
+
+func nmeaLine(body string) string {
+	var sum byte
+	for i := 0; i < len(body); i++ {
+		sum ^= body[i]
+	}
+	const hex = "0123456789ABCDEF"
+	return "$" + body + "*" + string([]byte{hex[sum>>4], hex[sum&15]})
+}
+
+func feed(s *nmeaSource, at time.Time, bodies ...string) {
+	for _, b := range bodies {
+		s.line(nmeaLine(b), at)
+	}
+}
+
+func newNMEA() *nmeaSource {
+	return &nmeaSource{sats: map[int]nmeaSat{}, used: map[int]bool{}}
+}
+
+// The sky is everything about the fix but where it is.
+func TestTheSkyIsWhatTheReceiverSees(t *testing.T) {
+	s := newNMEA()
+	now := time.Now()
+	feed(s, now,
+		"GPGSV,2,1,08,01,40,083,46,02,17,308,41,12,07,344,39,14,22,228,45",
+		"GLGSV,1,1,01,03,55,120,33",
+		"GBGSV,1,1,01,423,10,200,23",
+		"GPGSA,A,3,01,02,12,14,,,,,,,,,1.5,0.9,1.2",
+		"GPRMC,123519,A,4807.038,N,01131.000,E,022.4,084.4,230394,003.1,W",
+		"GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,",
+	)
+	sky := s.Snapshot().Sky
+	if sky == nil {
+		t.Fatal("no sky")
+	}
+	if sky.Mode != 3 || sky.Quality != "GPS" || sky.Used != 4 || sky.Visible != 6 {
+		t.Fatalf("fix: %+v", sky)
+	}
+	if sky.PDOP != 1.5 || sky.HDOP != 0.9 || sky.VDOP != 1.2 {
+		t.Fatalf("dop: %+v", sky)
+	}
+	if !sky.HasAlt || sky.AltM != 545.4 || !sky.HasGeoid || sky.GeoidM != 46.9 {
+		t.Fatalf("height: %+v", sky)
+	}
+	if sky.UTC != "1994-03-23T12:35:19Z" {
+		t.Fatalf("clock %q", sky.UTC)
+	}
+	byName := map[string]SkySat{}
+	for _, b := range sky.Sats {
+		byName[b.Name] = b
+	}
+	if g := byName["G1"]; !g.Used || g.System != "GPS" || g.El != 40 || g.Az != 83 || g.SNR != 46 || g.Flag != "us" {
+		t.Fatalf("G1 %+v", g)
+	}
+	if r := byName["R3"]; r.Used || r.System != "GLONASS" || r.SNR != 33 {
+		t.Fatalf("R3 %+v", r)
+	}
+	// A receiver that numbers BeiDou from 401.
+	if c := byName["C23"]; c.System != "BeiDou" || c.SNR != 23 {
+		t.Fatalf("C23 %+v, of %+v", c, sky.Sats)
+	}
+}
+
+func TestASearchingReceiverStillHasASky(t *testing.T) {
+	s := newNMEA()
+	feed(s, time.Now(),
+		"GPGSV,1,1,02,01,40,083,22,02,17,308,",
+		"GPGGA,123519,,,,,0,00,,,M,,M,,",
+	)
+	f := s.Snapshot()
+	if f.HasPos || f.Sky == nil || f.Sky.Mode != 0 || f.Sky.Visible != 2 || f.Sky.Used != 0 {
+		t.Fatalf("%+v sky %+v", f, f.Sky)
+	}
+}

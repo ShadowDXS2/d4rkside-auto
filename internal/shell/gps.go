@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/cargadgetd/cargadgetd/internal/gps"
@@ -54,10 +55,21 @@ func (s *Shell) gpsPoll(src gps.Source, stop <-chan struct{}, done chan struct{}
 func (s *Shell) deliverGPS(f gps.Fix) {
 	notes := append([]gps.SatNote(nil), f.Notes...)
 	f.Notes = nil
+	sky := skyDoc(f.Sky)
+	f.Sky = nil
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return
+	}
+	// A backend with no sky to tell says nothing; one that had a sky and
+	// lost it says so once.
+	if sky == "" && s.skyDoc != "" {
+		sky = "{}"
+	}
+	if sky != "" && sky != s.skyDoc {
+		s.skyDoc = sky
+		s.skyGen++
 	}
 	if !s.gpsHave || !sameGPS(s.gpsLast, f) {
 		s.gpsLast = f
@@ -70,6 +82,23 @@ func (s *Shell) deliverGPS(f gps.Fix) {
 			s.gpsNotes = s.gpsNotes[len(s.gpsNotes)-64:]
 		}
 	}
+}
+
+// skyRunner is an app that exports gps_sky.
+type skyRunner interface {
+	GPSSky(doc string)
+}
+
+// skyDoc is a Sky as the JSON an app is handed, empty for none.
+func skyDoc(sky *gps.Sky) string {
+	if sky == nil {
+		return ""
+	}
+	b, err := json.Marshal(sky)
+	if err != nil {
+		return ""
+	}
+	return string(b)
 }
 
 func sameGPS(a, b gps.Fix) bool {
@@ -127,6 +156,23 @@ func (s *Shell) flushGPS() {
 			due = append(due, appGen{a: a})
 		}
 	}
+	// The sky, to the apps that take one and have not had this one.
+	skyNow, skyGen := s.skyDoc, s.skyGen
+	var skyDue []skyRunner
+	if skyNow != "" {
+		if s.skySent == nil {
+			s.skySent = map[*App]int{}
+		}
+		for _, a := range s.apps {
+			if a == nil || !a.inited || a.runner == nil || s.skySent[a] == skyGen {
+				continue
+			}
+			s.skySent[a] = skyGen
+			if r, ok := a.runner.(skyRunner); ok {
+				skyDue = append(skyDue, r)
+			}
+		}
+	}
 	plug := s.plug
 	s.mu.Unlock()
 
@@ -137,6 +183,9 @@ func (s *Shell) flushGPS() {
 		for _, n := range notes {
 			d.a.runner.GPSSat(boolInt(n.Gain), n.Kicker, n.Title, n.Sub, n.Detail, n.Flag)
 		}
+	}
+	for _, r := range skyDue {
+		r.GPSSky(skyNow)
 	}
 	g, _ := plug.(shellGPS)
 	if g == nil {

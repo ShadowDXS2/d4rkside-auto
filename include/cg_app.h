@@ -40,6 +40,12 @@ extern "C" {
  *   void        cargadgetd_app_<id>_gps_sat(int gain, const char *kicker,
  *                   const char *title, const char *sub, const char *detail,
  *                   const char *flag); // optional; one lock or drop
+ *   void        cargadgetd_app_<id>_gps_sky(const char *json);
+ *               // optional; about once a second while the GPS is held: the
+ *               // satellites in view and the state of the fix (mode, quality,
+ *               // used, visible, pdop/hdop/vdop, alt_m, geoid_m, utc, and
+ *               // sats[] of prn, name, system, flag, el, az, snr, used). No
+ *               // position is in it. "{}" when the receiver has gone.
  *   int         cargadgetd_app_<id>_nowplaying(struct cargadgetd_nowplaying *out);
  *               // optional; 1 when a track is live. Pointers stay valid until
  *               // the next nowplaying call on this plugin. state is the GAL

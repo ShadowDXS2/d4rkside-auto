@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -439,5 +440,59 @@ func TestAShellWithoutFingersGetsThePointAsBefore(t *testing.T) {
 	s.paintPlug(plug, image.NewRGBA(image.Rect(0, 0, 8, 8)))
 	if len(plug.multi) != 0 || len(plug.single) != 1 || plug.single[0] != [3]int{100, 200, 1} {
 		t.Fatalf("single %v multi %v", plug.single, plug.multi)
+	}
+}
+
+// skyApp is an app that exports gps_sky.
+type skyApp struct {
+	fakeRunner
+	skies []string
+}
+
+func (a *skyApp) GPSSky(doc string) { a.skies = append(a.skies, doc) }
+
+func TestTheSkyReachesAnAppThatTakesIt(t *testing.T) {
+	s := New(800, 480, 48000, 2)
+	s.plug = &recPlug{}
+	sats, maps := &skyApp{}, &fakeRunner{}
+	s.attach(&App{ID: "sats", Name: "Satellites", runner: sats})
+	s.attach(&App{ID: "maps", Name: "Maps", runner: maps})
+	s.StartApps()
+	frame := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	sky := &gps.Sky{Mode: 3, Used: 1, Visible: 2, Sats: []gps.SkySat{{PRN: 5, Name: "G5", System: "GPS", SNR: 40, Used: true}}}
+	s.deliverGPS(gps.Fix{HasPos: true, Lat: 50.123456, Lon: 19.654321, Sky: sky})
+	s.Draw(frame, time.Now())
+	if len(sats.skies) != 1 || !strings.Contains(sats.skies[0], `"name":"G5"`) || !strings.Contains(sats.skies[0], `"mode":3`) {
+		t.Fatalf("sky %v", sats.skies)
+	}
+	// Where the car is has no place in it.
+	if strings.Contains(sats.skies[0], "50.1") || strings.Contains(sats.skies[0], "19.6") {
+		t.Fatalf("a position in the sky: %s", sats.skies[0])
+	}
+	// The same sky is not told twice; a new one is.
+	s.deliverGPS(gps.Fix{HasPos: true, Lat: 50.123456, Lon: 19.654321, Sky: sky})
+	s.Draw(frame, time.Now())
+	if len(sats.skies) != 1 {
+		t.Fatalf("told again: %v", sats.skies)
+	}
+	s.deliverGPS(gps.Fix{HasPos: true, Lat: 50.123456, Lon: 19.654321, Sky: &gps.Sky{Mode: 2, Sats: []gps.SkySat{}}})
+	s.Draw(frame, time.Now())
+	if len(sats.skies) != 2 {
+		t.Fatalf("a new sky was not told: %v", sats.skies)
+	}
+	// The receiver going away is said once.
+	s.deliverGPS(gps.Fix{Err: "no gps"})
+	s.deliverGPS(gps.Fix{Err: "no gps"})
+	s.Draw(frame, time.Now())
+	if len(sats.skies) != 3 || sats.skies[2] != "{}" {
+		t.Fatalf("after the receiver went: %v", sats.skies)
+	}
+	// An app that came late is told the sky there is.
+	late := &skyApp{}
+	s.attach(&App{ID: "late", Name: "Late", runner: late})
+	s.StartApps()
+	s.Draw(frame, time.Now())
+	if len(late.skies) != 1 {
+		t.Fatalf("late app %v", late.skies)
 	}
 }
