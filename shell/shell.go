@@ -32,6 +32,11 @@ type Shell struct {
 	down         bool
 	swiping      bool
 	pressed      string
+	// A gesture, when the head unit reports every finger: the first finger
+	// down leads it, and grab is the app that was handed all of them.
+	fingers bool
+	lead    int32
+	grab    *App
 
 	// caches, thrown away when the kit's generation moves
 	gen   int
@@ -50,10 +55,13 @@ type App struct {
 	Icon     *image.RGBA
 	draw     func(dst *image.RGBA)
 	touch    func(x, y, action int)
-	pause    func()
-	resume   func()
-	resumed  bool
-	buf      *image.RGBA
+	// touches is every finger, for an app that exports _touches: id, x, y
+	// for each one on the glass, and which of them came down or lifted.
+	touches func(pts []int32, action, index int)
+	pause   func()
+	resume  func()
+	resumed bool
+	buf     *image.RGBA
 }
 
 type banner struct {
@@ -280,7 +288,10 @@ func (s *Shell) Draw(dst *image.RGBA, now time.Time) {
 			draw.Draw(dst, content, fr, fr.Bounds().Min, draw.Src)
 		}
 	}
-	s.drawRail(dst, look, fg, recent, pressed, now, wall != nil)
+	// The rail is glass over the wallpaper on the home screen only. Beside
+	// an app it is the edge of that app, and wallpaper showing through a
+	// strip down the side of a map reads as something left behind.
+	s.drawRail(dst, look, fg, recent, pressed, now, wall != nil && fg == "")
 	s.drawBanner(dst, look, now)
 }
 
@@ -459,6 +470,66 @@ func (a *App) paint(w, h int) *image.RGBA {
 
 // ---- touch: action 0 up, 1 down, 2 move, in canvas space
 
+// Touches is Touch from a head unit that reports every finger. pts is id, x,
+// y for each finger on the glass, the one this is about included; index is
+// the one that came down (action 1) or lifted (0). The rail, the home screen,
+// banners and one-finger apps follow the first finger down and ignore the
+// rest. An app that takes fingers, if that is where the first one landed, is
+// given all of them until the last one lifts.
+func (s *Shell) Touches(pts []int32, action, index int) {
+	n := len(pts) / 3
+	if n < 1 {
+		return
+	}
+	if index < 0 || index >= n {
+		index = 0
+	}
+	s.mu.Lock()
+	s.fingers = true
+	first := action == 1 && n == 1
+	if first {
+		s.lead, s.grab = pts[0], nil
+	}
+	lead := s.lead
+	rw := railWidth(s.w, s.h)
+	s.mu.Unlock()
+	if first {
+		// Finds out whose gesture this is, and tells everything but a
+		// finger-taking app itself.
+		s.Touch(int(pts[1]), int(pts[2]), 1)
+	}
+	s.mu.Lock()
+	grab := s.grab
+	if grab != nil && action == 0 && n == 1 {
+		s.grab = nil
+	}
+	s.mu.Unlock()
+	if grab != nil {
+		in := append([]int32(nil), pts...)
+		for i := 0; i < n; i++ {
+			in[i*3+1] -= int32(rw)
+		}
+		grab.touches(in, action, index)
+		return
+	}
+	if first {
+		return
+	}
+	at := index
+	if action == 2 {
+		at = -1
+		for i := 0; i < n; i++ {
+			if pts[i*3] == lead {
+				at = i
+			}
+		}
+	}
+	if at < 0 || pts[at*3] != lead {
+		return
+	}
+	s.Touch(int(pts[at*3+1]), int(pts[at*3+2]), action)
+}
+
 func (s *Shell) Touch(x, y, action int) {
 	if s.tapBanner(x, y, action, time.Now()) {
 		return
@@ -511,7 +582,18 @@ func (s *Shell) Touch(x, y, action int) {
 	}
 
 	if fg != "" {
-		if a := s.app(fg); a != nil && a.touch != nil {
+		a := s.app(fg)
+		if a == nil {
+			return
+		}
+		s.mu.Lock()
+		whole := s.fingers && a.touches != nil
+		if whole && action == 1 {
+			s.grab = a
+		}
+		s.mu.Unlock()
+		// Touches hands such an app the fingers itself.
+		if !whole && a.touch != nil {
 			a.touch(x-rw, y, action)
 		}
 		return

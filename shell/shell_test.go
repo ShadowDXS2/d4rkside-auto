@@ -144,6 +144,27 @@ func TestTapOpensAndRailComesBack(t *testing.T) {
 	}
 }
 
+func TestTheRailIsSolidBesideAnApp(t *testing.T) {
+	dir := t.TempDir()
+	writeKit(t, dir, "#ff2020", "dark", true)
+	s := newShell(t, dir)
+	surface := color.RGBA{R: 0x1a, G: 0x1c, B: 0x22, A: 0xff}
+	// A corner of the rail with nothing drawn on it.
+	at := image.Pt(2, 717)
+
+	home := frame(s, time.Now()).RGBAAt(at.X, at.Y)
+	if home == surface {
+		t.Fatalf("on the home screen the rail should let the wallpaper through, and is the bare surface %v", home)
+	}
+	s.mu.Lock()
+	s.fg = "maps"
+	s.mu.Unlock()
+	beside := frame(s, time.Now()).RGBAAt(at.X, at.Y)
+	if beside != surface {
+		t.Fatalf("beside an app the rail is %v, want the solid surface %v", beside, surface)
+	}
+}
+
 func TestKitNamesStayInTheKit(t *testing.T) {
 	for _, bad := range []string{"../x", "a/b", "", strings.Repeat("a", 65)} {
 		if safeName(bad) {
@@ -160,4 +181,89 @@ func save(t *testing.T, img image.Image, name string) {
 	}
 	png.Encode(f, img)
 	f.Close()
+}
+
+// fingerApp records what an app is handed.
+type fingerApp struct {
+	one  [][3]int
+	many [][]int32
+}
+
+func (f *fingerApp) touch(x, y, action int) { f.one = append(f.one, [3]int{x, y, action}) }
+func (f *fingerApp) touches(pts []int32, action, index int) {
+	f.many = append(f.many, append([]int32{int32(action), int32(index)}, pts...))
+}
+
+func TestAnAppThatTakesFingersGetsEveryOne(t *testing.T) {
+	s := New(1280, 720, t.TempDir())
+	got := &fingerApp{}
+	s.Add(&App{ID: "maps", Name: "Maps", touch: got.touch, touches: got.touches})
+	s.open("maps")
+	rw := int32(railWidth(1280, 720))
+	s.Touches([]int32{0, 600, 300}, 1, 0)
+	s.Touches([]int32{0, 600, 300, 1, 800, 320}, 1, 1)
+	s.Touches([]int32{0, 580, 300, 1, 830, 320}, 2, 0)
+	s.Touches([]int32{0, 580, 300, 1, 830, 320}, 0, 1)
+	s.Touches([]int32{0, 580, 300}, 0, 0)
+	if len(got.one) != 0 {
+		t.Fatalf("the single-finger call was used as well: %v", got.one)
+	}
+	if len(got.many) != 5 {
+		t.Fatalf("%d events, want 5: %v", len(got.many), got.many)
+	}
+	// In the app's own pixels, which start right of the rail.
+	if e := got.many[1]; len(e) != 8 || e[0] != 1 || e[1] != 1 || e[3] != 600-rw || e[6] != 800-rw || e[7] != 320 {
+		t.Fatalf("second finger down: %v", e)
+	}
+	// The next gesture is a new one: it starts on the rail and is the shell's.
+	s.Touches([]int32{0, 10, 40}, 1, 0)
+	s.Touches([]int32{0, 10, 40}, 0, 0)
+	if len(got.many) != 5 {
+		t.Fatalf("a touch on the rail reached the app: %v", got.many[5:])
+	}
+}
+
+func TestAOneFingerAppFollowsTheFirstFinger(t *testing.T) {
+	s := New(1280, 720, t.TempDir())
+	got := &fingerApp{}
+	s.Add(&App{ID: "music", Name: "Music", touch: got.touch})
+	s.open("music")
+	rw := railWidth(1280, 720)
+	s.Touches([]int32{4, 600, 300}, 1, 0)
+	s.Touches([]int32{4, 600, 300, 7, 800, 320}, 1, 1) // a second finger: not its business
+	s.Touches([]int32{4, 610, 305, 7, 830, 320}, 2, 0)
+	s.Touches([]int32{4, 610, 305, 7, 830, 320}, 0, 1) // the second lifts
+	s.Touches([]int32{4, 610, 305}, 0, 0)
+	want := [][3]int{{600 - rw, 300, 1}, {610 - rw, 305, 2}, {610 - rw, 305, 0}}
+	if len(got.one) != len(want) {
+		t.Fatalf("%v, want %v", got.one, want)
+	}
+	for i := range want {
+		if got.one[i] != want[i] {
+			t.Fatalf("%v, want %v", got.one, want)
+		}
+	}
+}
+
+func TestTheRailStillWorksFromFingers(t *testing.T) {
+	s := newShell(t, t.TempDir())
+	s.open("maps")
+	x, y := 0, 0
+	rw := railWidth(1280, 720)
+	for yy := 0; yy < 720 && x == 0; yy += 4 {
+		if s.railHit(rw/2, yy) == "home" {
+			x, y = rw/2, yy
+		}
+	}
+	if x == 0 {
+		t.Skip("no home key on the rail")
+	}
+	s.Touches([]int32{0, int32(x), int32(y)}, 1, 0)
+	s.Touches([]int32{0, int32(x), int32(y)}, 0, 0)
+	s.mu.Lock()
+	fg := s.fg
+	s.mu.Unlock()
+	if fg != "" {
+		t.Fatalf("home on the rail left %q in front", fg)
+	}
 }
