@@ -109,6 +109,91 @@ class Audio(unittest.TestCase):
         self.assertNotIn(("pactl", "move-sink-input", "9", "d4rkside-car"), calls)
 
 
+    SINKS = "37\teffect_input.loudness\tx\n40\talsa_output.x.HiFi__Speaker__sink\tx\n44\td4rkside-car\tx\n"
+
+    def pulse(self, default, sinks, inputs):
+        """A sound server that keeps its default and what plays where."""
+        state = {"default": default, "calls": []}
+
+        def fake(*cmd):
+            state["calls"].append(cmd)
+            if cmd[1:] == ("get-default-sink",):
+                return state["default"] + "\n"
+            if cmd[1:2] == ("set-default-sink",):
+                state["default"] = cmd[2]
+            if cmd[1:] == ("list", "short", "sinks"):
+                return sinks
+            if cmd[1:] == ("-f", "json", "list", "sink-inputs"):
+                return json.dumps(inputs)
+            if cmd[1:2] == ("move-sink-input",):
+                index = {n: i for i, n in d4a.sink_names(sinks).items()}
+                for st in inputs:
+                    if str(st["index"]) == cmd[2]:
+                        st["sink"] = int(index[cmd[3]])
+            return ""
+        d4a.run = fake
+        return state
+
+    def test_sound_left_on_the_car_sink_with_no_car_goes_back_to_the_speaker(self):
+        # As found: the default on the car's sink, the shell's sounds playing
+        # into it, a call's own stream somewhere of its own, and no car.
+        inputs = [{"index": 9, "sink": 44, "properties": {"media.role": "event", "application.name": "pacat"}},
+                  {"index": 10, "sink": 44, "properties": {"media.name": "call"}}]
+        state = self.pulse("d4rkside-car", self.SINKS, inputs)
+        said = []
+        d4a.say = said.append
+        audio = d4a.CarAudio()
+        self.assertTrue(audio.settle())
+        self.assertEqual(state["default"], "alsa_output.x.HiFi__Speaker__sink")
+        self.assertEqual(inputs[0]["sink"], 40, "what was playing into nothing plays on the speaker")
+        self.assertEqual(inputs[1]["sink"], 44, "a call is left where the call put it")
+        self.assertEqual(len(said), 1)
+        # Put right, it has nothing more to do and nothing more to say.
+        before = len([c for c in state["calls"] if c[1] in ("set-default-sink", "move-sink-input")])
+        self.assertFalse(audio.settle())
+        after = len([c for c in state["calls"] if c[1] in ("set-default-sink", "move-sink-input")])
+        self.assertEqual((before, len(said)), (after, 1))
+
+    def test_a_car_that_has_the_phone_keeps_its_sound(self):
+        state = self.pulse("d4rkside-car", self.SINKS, [{"index": 9, "sink": 44, "properties": {}}])
+        d4a.say = lambda msg: None
+        audio = d4a.CarAudio()
+        audio.saved = "alsa_output.x.HiFi__Speaker__sink"
+        self.assertFalse(audio.settle())
+        self.assertEqual(state["default"], "d4rkside-car")
+
+    def test_the_speaker_is_next_in_line_behind_bluetooth(self):
+        # Driven with the truck's Bluetooth as the output in use: it is put
+        # back, with the speaker chosen just before it, so that the speaker
+        # and not the car's sink is what the sound falls to when the truck
+        # is left behind.
+        sinks = self.SINKS + "50\tbluez_output.truck.1\tx\n"
+        state = self.pulse("bluez_output.truck.1", sinks, [{"index": 9, "sink": 50, "properties": {}}])
+        d4a.say = lambda msg: None
+        audio = d4a.CarAudio()
+        audio.on()
+        self.assertEqual(state["default"], "d4rkside-car")
+        audio.off()
+        chosen = [c[2] for c in state["calls"] if c[1] == "set-default-sink"]
+        self.assertEqual(chosen[-2:], ["alsa_output.x.HiFi__Speaker__sink", "bluez_output.truck.1"])
+
+    def test_an_output_that_is_gone_is_not_gone_back_to(self):
+        state = self.pulse("bluez_output.truck.1", self.SINKS + "50\tbluez_output.truck.1\tx\n", [])
+        d4a.say = lambda msg: None
+        audio = d4a.CarAudio()
+        audio.on()
+        # The truck's Bluetooth dropped during the drive.
+        state2 = self.pulse("d4rkside-car", self.SINKS, [{"index": 9, "sink": 44, "properties": {}}])
+        audio.off()
+        self.assertEqual(state2["default"], "alsa_output.x.HiFi__Speaker__sink")
+        self.assertNotIn(("pactl", "set-default-sink", "bluez_output.truck.1"), state2["calls"])
+
+    def test_the_phone_output_is_bluetooth_music_then_the_speaker_never_the_effect(self):
+        self.assertEqual(d4a.phone_sink(["effect_input.loudness", "alsa_output.x.HiFi__Earpiece__sink",
+                                         "alsa_output.x.HiFi__Speaker__sink"]), "alsa_output.x.HiFi__Speaker__sink")
+        self.assertEqual(d4a.phone_sink(["alsa_output.x.HiFi__Speaker__sink", "bluez_output.buds.1"]), "bluez_output.buds.1")
+        self.assertEqual(d4a.phone_sink(["effect_input.loudness"]), "")
+
     def test_a_gadget_gone_before_any_car_restarts_the_daemon(self):
         d4a.run = lambda *cmd: ""
         ended = []
