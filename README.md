@@ -44,11 +44,10 @@ What D4RKSIDE adds to the daemon:
 
 ## How it's made
 
-D4RKSIDE's part of this repository is written by Branndon (ShadowDXS2)
-together with Claude, Anthropic's AI model, which co-authored much of the
-code, scripts and documentation. Branndon directs the work, tests every
-change in his own truck and on his own phone, and decides what goes in.
-cargadgetd itself is Czarek Nakamoto's and its contributors' work.
+D4RKSIDE's part of this repository is written by Branndon Pike (ShadowDXS2)
+together with Claude, scripts and documentation.
+
+Cargadgetd itself is owned by Czarek Nakamoto
 
 The upstream README follows.
 
