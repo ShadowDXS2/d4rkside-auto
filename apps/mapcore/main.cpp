@@ -1,6 +1,6 @@
 // d4rkside-mapcore: the CoMaps engine drawing a map with no window.
 //
-// Proof two of three for D4RKSIDE Auto's map (device/cheetah/58-mapcore.sh):
+// Proof two of three for D4RKSIDE Auto's map (D4RKSIDE-Linux's device/cheetah/58-mapcore.sh):
 // start the engine on a buffer of our own, show it a place, wait until the
 // map there is drawn, and write the frame to a picture.
 //

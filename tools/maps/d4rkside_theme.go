@@ -1,8 +1,8 @@
 // D4RKSIDE's addition to cargadgetd_app_maps (MIT), dropped into its tree by
-// device/cheetah/58-auto.sh: the map wears the phone's theme.
+// D4RKSIDE-Linux's device/cheetah/58-auto.sh: the map wears the phone's theme.
 //
 // The kit D4RKSHELL writes on every theme change
-// (~/.cache/d4rkside/car/palette.json, shell/crates/comp/src/carkit.rs)
+// (~/.cache/d4rkside/car/palette.json, D4RKSIDE-Linux's shell/crates/comp/src/carkit.rs)
 // colours D4RKSIDE's own controls on the map, and gives the map one thing:
 // the accent, for the route and the car arrow. The map's land and roads are
 // its own, a day look and a night look (d4rkside_day.go), because a theme

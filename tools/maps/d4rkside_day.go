@@ -1,5 +1,5 @@
 // D4RKSIDE's addition to cargadgetd_app_maps (MIT), dropped into its tree by
-// device/cheetah/58-auto.sh: a map for a windscreen, in daylight and at
+// D4RKSIDE-Linux's device/cheetah/58-auto.sh: a map for a windscreen, in daylight and at
 // night, and how fast the car is going.
 //
 // # Why the map does not wear the phone's theme any more

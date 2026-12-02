@@ -1,4 +1,4 @@
-module github.com/shadowdxs2/d4rkside/apps/auto/shell
+module github.com/shadowdxs2/d4rkside-auto/apps/shell
 
 go 1.24
 

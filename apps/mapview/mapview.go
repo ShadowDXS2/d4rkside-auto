@@ -1,7 +1,7 @@
 package main
 
 // The map on the car screen, drawn by the CoMaps engine in a program of its
-// own (apps/auto/mapcore). This app is the glass over it: it shows the
+// own (apps/mapcore). This app is the glass over it: it shows the
 // engine's frames, passes the car's position and the driver's fingers on,
 // and draws what a driver glances at on top: the speed, the keys, and whose
 // data the map is.
@@ -28,7 +28,7 @@ const (
 	lookNight = "night"
 
 	// Dusk and dawn, with a gap between so a sun sitting on the horizon does
-	// not flip the map back and forth (as tools/auto/maps/d4rkside_day.go).
+	// not flip the map back and forth (as tools/maps/d4rkside_day.go).
 	sunDown = -1.5
 	sunUp   = 0.5
 

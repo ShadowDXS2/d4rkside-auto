@@ -1,9 +1,9 @@
 package main
 
 // Search, the route and the guidance, as drawn over the map. The engine does
-// the finding and the routing (apps/auto/mapcore); this is its face, laid
+// the finding and the routing (apps/mapcore); this is its face, laid
 // out the way the map it stands beside lays its own out
-// (tools/auto/maps/d4rkside_ui.go), so the two feel like one car.
+// (tools/maps/d4rkside_ui.go), so the two feel like one car.
 
 import (
 	"image"

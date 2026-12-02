@@ -1,4 +1,4 @@
-module github.com/shadowdxs2/d4rkside/apps/auto/sats
+module github.com/shadowdxs2/d4rkside-auto/apps/sats
 
 go 1.24
 

@@ -1,6 +1,6 @@
 // D4RKSIDE's addition to cargadgetd_app_maps (MIT): search, route preview
 // and the end-of-route control on the car's map, in the phone's theme.
-// Everything behind them is d4rkside-mapsd (apps/maps/mapsd) on the
+// Everything behind them is d4rkside-mapsd (D4RKSIDE-Linux's apps/maps/mapsd) on the
 // session's runtime socket; turn-by-turn on the map's own maneuver plate
 // comes through nav/zz_d4rkside.go.
 //

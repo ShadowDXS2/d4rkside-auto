@@ -1,4 +1,4 @@
-# d4rkside-mapcore, built inside CoMaps' own build: device/cheetah/58-mapcore.sh
+# d4rkside-mapcore, built inside CoMaps' own build: D4RKSIDE-Linux's device/cheetah/58-mapcore.sh
 # adds this folder to the end of CoMaps' top CMakeLists.txt, so the engine's
 # libraries, include paths and compiler settings are the ones it was built with.
 project(d4rkside_mapcore CXX)

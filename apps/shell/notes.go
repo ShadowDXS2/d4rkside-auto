@@ -18,7 +18,7 @@ import (
 // What the car's screen is told of the phone's notifications.
 //
 // D4RKSHELL is the phone's notification service and decides what a driver
-// may be shown (shell/crates/comp/src/car.rs): the phone ringing, a text, a
+// may be shown (D4RKSIDE-Linux's shell/crates/comp/src/car.rs): the phone ringing, a text, a
 // calendar reminder, a chat app the owner named. It writes one line of JSON
 // per notification, and one per withdrawal, to a socket in its runtime
 // directory. This reads them and puts up the banner.

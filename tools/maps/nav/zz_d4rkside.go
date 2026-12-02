@@ -1,5 +1,5 @@
 // D4RKSIDE's addition to cargadgetd_app_maps (MIT): the map's navigator is
-// d4rkside-mapsd (apps/maps/mapsd), not Pure Maps. Registered under the
+// d4rkside-mapsd (D4RKSIDE-Linux's apps/maps/mapsd), not Pure Maps. Registered under the
 // "puremaps" id too, after nav.go's init (this file sorts last), so the
 // app's default reaches it with no setting changed.
 

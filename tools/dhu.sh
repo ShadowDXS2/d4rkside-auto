@@ -4,15 +4,15 @@
 # package into ~/Android/Sdk (nothing system-wide but one udev rule, which
 # asks for sudo and says what it writes).
 #
-#   tools/auto/dhu.sh deps      what this laptop still needs (Java for
+#   tools/dhu.sh deps      what this laptop still needs (Java for
 #                               sdkmanager, libc++ for the DHU); installs nothing
-#   tools/auto/dhu.sh setup     command-line tools (checksum-verified), then
+#   tools/dhu.sh setup     command-line tools (checksum-verified), then
 #                               the DHU package; you accept Google's licences
-#   tools/auto/dhu.sh udev      a rule so the DHU can open the phone once it
+#   tools/dhu.sh udev      a rule so the DHU can open the phone once it
 #                               switches to accessory mode, without root
-#   tools/auto/dhu.sh run [ini] start the DHU over USB (AOA), 720p by default
-#   tools/auto/dhu.sh tcp H:P   start the DHU against a phone listening on TCP
-#   tools/auto/dhu.sh version   the installed DHU's version
+#   tools/dhu.sh run [ini] start the DHU over USB (AOA), 720p by default
+#   tools/dhu.sh tcp H:P   start the DHU against a phone listening on TCP
+#   tools/dhu.sh version   the installed DHU's version
 set -euo pipefail
 SDK=${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}
 TOOLS_ZIP=commandlinetools-linux-15859902_latest.zip
@@ -77,7 +77,7 @@ udev)
   printf 'SUBSYSTEM=="usb", ATTR{idVendor}=="18d1", TAG+="uaccess"\n' | sudo tee "$RULE"
   sudo udevadm control --reload ;;
 run)
-  [[ -x $DHU/desktop-head-unit ]] || die "no DHU: tools/auto/dhu.sh setup"
+  [[ -x $DHU/desktop-head-unit ]] || die "no DHU: tools/dhu.sh setup"
   ini=${2:-$DHU/config/default_720p.ini}
   [[ -f $ini ]] || ini=$DHU/config/$2
   [[ -f $ini ]] || die "no config $2 (see $DHU/config)"
@@ -86,8 +86,8 @@ run)
 tcp)
   # The DHU connecting over the network to a phone listening on TCP (5277,
   # Android's head unit server port): no USB involved.
-  [[ -x $DHU/desktop-head-unit ]] || die "no DHU: tools/auto/dhu.sh setup"
-  [[ ${2:-} == *:* ]] || die "usage: tools/auto/dhu.sh tcp HOST:PORT (e.g. cheetah:5277)"
+  [[ -x $DHU/desktop-head-unit ]] || die "no DHU: tools/dhu.sh setup"
+  [[ ${2:-} == *:* ]] || die "usage: tools/dhu.sh tcp HOST:PORT (e.g. cheetah:5277)"
   ini=${3:-$DHU/config/default_720p.ini}
   [[ -f $ini ]] || ini=$DHU/config/$3
   cd "$DHU"; glx_env

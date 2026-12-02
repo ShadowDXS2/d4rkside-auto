@@ -1,13 +1,38 @@
-# d4rkside-cargadgetd
+# D4RKSIDE Auto (d4rkside-auto)
 
-D4RKSIDE Linux's fork of [cargadgetd](https://github.com/MrCyjaneK/cargadgetd)
-by Czarek Nakamoto (MrCyjaneK): the phone side of Android Auto, so a car's
-screen runs from a Linux phone. All credit for the daemon, the protocol work
-and the plugin system goes to him and cargadgetd's contributors; this fork
-carries D4RKSIDE's changes (see NOTICE and the history after
-`f478a67`). GPLv3, as upstream.
+The car side of [D4RKSIDE Linux](https://github.com/ShadowDXS2/D4RKSIDE-Linux):
+a Linux phone as an Android Auto device. Tested with a Google Pixel 7 Pro in a
+Ford F-150 with SYNC 4, over the cable and wirelessly.
 
-What the fork adds so far:
+One repository, two parts:
+
+- **The daemon**, at the top: D4RKSIDE's fork of
+  [cargadgetd](https://github.com/MrCyjaneK/cargadgetd) by Czarek Nakamoto
+  (MrCyjaneK), the phone side of the Android Auto protocol. All credit for
+  the daemon, the protocol work and the plugin system goes to him and
+  cargadgetd's contributors; D4RKSIDE's changes are the commits after
+  `f478a67`. GPLv3, as upstream (LICENSE).
+- **The car screen**, in `apps/` and `tools/`: written for D4RKSIDE and moved
+  here from D4RKSIDE-Linux with their history. MIT (LICENSE-MIT), as there.
+
+| Path | What |
+|---|---|
+| `apps/shell` | D4RKSIDE's car shell, in the phone's theme, icons and wallpaper |
+| `apps/mapcore` | the CoMaps map engine, drawing with no window, as a service |
+| `apps/mapview` | the car's CoMaps map: search, routes, turn guidance, speed |
+| `apps/sats` | Satellites: the sky over the car and every satellite's signal |
+| `apps/packaging` | the d4rkside-auto service and the USB car mode |
+| `tools/dhu.sh` | Google's Desktop Head Unit on a laptop, for testing at a desk |
+| `tools/maps`, `tools/music.patch` | D4RKSIDE's changes to cargadgetd's Maps and Music apps |
+| `tools/pipewire` | the call-audio helper |
+
+Built and installed on the phone by D4RKSIDE-Linux's
+`device/cheetah/58-auto.sh` and `58-mapcore.sh`, with this repository
+checked out beside that one. The certificate a car checks is Google's and is
+never in this repository: `58-auto.sh certs` pulls it from an Android Auto
+APK you supply.
+
+What D4RKSIDE adds to the daemon:
 
 - `gps.backend: nmea`, the phone's own GNSS receiver
 - a full video frame every two seconds, so a head unit whose decoder starts
@@ -16,6 +41,14 @@ What the fork adds so far:
   blank screen without it)
 - the phone's sound to the car without a growing backlog
 - `d4certs`, a command line for cargadgetd's certificate extractor
+
+## How it's made
+
+D4RKSIDE's part of this repository is written by Branndon (ShadowDXS2)
+together with Claude, Anthropic's AI model, which co-authored much of the
+code, scripts and documentation. Branndon directs the work, tests every
+change in his own truck and on his own phone, and decides what goes in.
+cargadgetd itself is Czarek Nakamoto's and its contributors' work.
 
 The upstream README follows.
 

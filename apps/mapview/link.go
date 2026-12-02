@@ -1,6 +1,6 @@
 package main
 
-// The line to the map engine (apps/auto/mapcore, d4rkside-mapcore serve): one
+// The line to the map engine (apps/mapcore, d4rkside-mapcore serve): one
 // socket only this user can reach, and the frames it draws in memory both
 // sides map. The engine runs in a program of its own so that nothing it does
 // can take the car screen down with it.

@@ -1,4 +1,4 @@
-module github.com/shadowdxs2/d4rkside/apps/auto/mapview
+module github.com/shadowdxs2/d4rkside-auto/apps/mapview
 
 go 1.24
 

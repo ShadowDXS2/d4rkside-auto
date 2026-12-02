@@ -6,14 +6,14 @@
 // default frame buffer. Here that is a buffer of our own, and a finished
 // frame can be read back from it: that is how a frame gets to the car.
 //
-// Checked on the Pixel 7 Pro on 2026-12-01 (device/cheetah/58-mapcore.sh
+// Checked on the Pixel 7 Pro on 2026-12-01 (D4RKSIDE-Linux's device/cheetah/58-mapcore.sh
 // facts): the Mali gives all of this with no window and no display server.
 //
 // The phone's own screen has too many pixels to read back every frame, so
 // for it the frames stay in the graphics chip: the engine draws into three
 // buffers in turn, and each is given away once as a file handle that another
 // program takes as a texture (Share). Checked on the same phone, through its
-// compositor (device/cheetah/58-maps.sh facts).
+// compositor (D4RKSIDE-Linux's device/cheetah/58-maps.sh facts).
 #pragma once
 
 #include "drape/graphics_context_factory.hpp"

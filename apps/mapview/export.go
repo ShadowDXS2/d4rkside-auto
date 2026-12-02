@@ -1,6 +1,6 @@
 // D4RKSIDE's map for the car screen, drawn by the CoMaps engine: a cargadgetd
 // app plugin (libcargadgetd_app_comaps.so) beside the map there already is.
-// The engine itself is another program (apps/auto/mapcore); this is the glass
+// The engine itself is another program (apps/mapcore); this is the glass
 // over it. It wears the phone's theme the way the car shell does (kit.go and
 // paint.go are the shell's own files, draw.go is Satellites').
 package main

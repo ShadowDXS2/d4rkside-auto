@@ -1,4 +1,4 @@
-d4rkside-cargadgetd
+d4rkside-auto (D4RKSIDE Auto), formerly d4rkside-cargadgetd
 
 This is D4RKSIDE's fork of cargadgetd, the Android Auto phone-side daemon
 written by Czarek Nakamoto (MrCyjaneK), with contributions from Manuel Flury
@@ -11,3 +11,13 @@ General Public License version 3, whose text is in LICENSE.
 
 Changes made for D4RKSIDE Linux are in the commits after that one, authored
 by Branndon (ShadowDXS2).
+
+apps/ and tools/ are not from cargadgetd: they were written for D4RKSIDE
+Linux and moved here from its repository (github.com/ShadowDXS2/D4RKSIDE-Linux)
+with their history, under the MIT licence they carry there, whose text is in
+LICENSE-MIT. tools/maps holds D4RKSIDE's additions to MrCyjaneK's
+cargadgetd_app_maps and tools/music.patch a change to cargadgetd_app_music,
+both MIT upstream.
+
+D4RKSIDE's changes, in the daemon and in apps/ and tools/, are co-authored by
+Claude, Anthropic's AI model; Branndon directs and tests them.

@@ -1,6 +1,6 @@
 package main
 
-// The look, from the kit D4RKSHELL writes (shell/crates/comp/src/carkit.rs):
+// The look, from the kit D4RKSHELL writes (D4RKSIDE-Linux's shell/crates/comp/src/carkit.rs):
 // palette.json, icons/<id>.png, wallpaper.png and the font, in
 // ~/.cache/d4rkside/car. Polled by mtime; a missing or broken kit is the
 // built-in dark look, never a blank screen.

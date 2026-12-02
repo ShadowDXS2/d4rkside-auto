@@ -1,7 +1,7 @@
 // d4rkside-mapcore serve: the engine kept running for the car screen.
 //
 // One local socket, $XDG_RUNTIME_DIR/d4rkside/mapcore.sock, which only the
-// user can reach. The car-screen app (apps/auto/mapview) is its one client:
+// user can reach. The car-screen app (apps/mapview) is its one client:
 // it says how big the screen is, where the car is and what the fingers do,
 // and reads finished frames from memory both sides map. There is no network
 // in it, and nothing it is told is written down: the position lives in the
