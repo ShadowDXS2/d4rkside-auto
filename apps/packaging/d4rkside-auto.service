@@ -1,0 +1,13 @@
+[Unit]
+Description=d4rkside-auto: the phone as a car's Android Auto screen (Settings, Car)
+# Started with the user's session (default.target), not graphical-session.target:
+# D4RKSHELL's session never reaches that target, so a car on the cable after a
+# reboot found nothing answering. The shell's own bus is waited for inside.
+
+[Service]
+ExecStart=/usr/lib/d4rkside/d4rkside-auto
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

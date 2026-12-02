@@ -1,0 +1,15 @@
+# The car's USB gadget (cargadgetd's gadgetctl): started and stopped only by
+# d4rkside-usb for `car`. The port comes up already in Android Auto accessory
+# mode (18d1:2d00), which a head unit opens directly: no switch-over is asked
+# for, so nothing depends on the kernel's Android accessory function. It
+# borrows the phone's ssh gadget while the car has the port (ssh over the
+# cable is gone until car mode is off) and gives it back when it stops.
+[Unit]
+Description=d4rkside-auto: Android Auto USB accessory for a car on the cable
+ConditionPathExists=/usr/share/cargadgetd/bin/cargadgetd-gadget
+
+[Service]
+ExecStart=/bin/sh -c 'exec /usr/share/cargadgetd/bin/cargadgetd-gadget -no-usb-moded -user "$(id -nu 1000)"'
+ExecStopPost=-/usr/share/cargadgetd/bin/cargadgetd-gadget -usb-off -no-usb-moded
+Restart=always
+RestartSec=2
