@@ -12,6 +12,8 @@
 #include <cstring>
 #include <thread>
 
+#include <unistd.h>
+
 // Named by the Khronos registry; old headers lack some of them.
 #ifndef EGL_PLATFORM_SURFACELESS_MESA
 #define EGL_PLATFORM_SURFACELESS_MESA 0x31DD
@@ -24,6 +26,9 @@
 #endif
 #ifndef GL_DEPTH_STENCIL_ATTACHMENT
 #define GL_DEPTH_STENCIL_ATTACHMENT 0x821A
+#endif
+#ifndef EGL_GL_TEXTURE_2D_KHR
+#define EGL_GL_TEXTURE_2D_KHR 0x30B1
 #endif
 
 namespace d4
@@ -40,6 +45,13 @@ bool Has(char const * list, char const * name)
       return true;
   return false;
 }
+
+// EGL_KHR_image_base and EGL_MESA_image_dma_buf_export, by their registry
+// signatures: not every EGL header declares the second.
+using CreateImageFn = void * (*)(void * display, void * context, unsigned target, void * buffer, EGLint const * attrs);
+using DestroyImageFn = unsigned (*)(void * display, void * image);
+using ExportQueryFn = unsigned (*)(void * display, void * image, int * fourcc, int * planes, uint64_t * modifiers);
+using ExportFn = unsigned (*)(void * display, void * image, int * fds, EGLint * strides, EGLint * offsets);
 }  // namespace
 
 EglDisplay::EglDisplay()
@@ -121,6 +133,8 @@ EglContext::~EglContext()
   // The buffer's objects go with the context.
   if (m_context != nullptr)
     eglDestroyContext(m_display, m_context);
+  for (int const fd : m_pending.m_fds)
+    ::close(fd);
 }
 
 void EglContext::MakeCurrent()
@@ -148,25 +162,167 @@ void EglContext::DropTarget()
 {
   if (m_fbo != 0)
     ::glDeleteFramebuffers(1, &m_fbo);
-  if (m_color != 0)
-    ::glDeleteTextures(1, &m_color);
+  if (m_count != 0)
+    ::glDeleteTextures(static_cast<GLsizei>(m_count), m_colors);
   if (m_depth != 0)
     ::glDeleteRenderbuffers(1, &m_depth);
-  m_fbo = m_color = m_depth = 0;
+  m_fbo = m_depth = 0;
+  m_colors[0] = m_colors[1] = m_colors[2] = 0;
+  m_count = m_back = 0;
   m_targetWidth = m_targetHeight = 0;
+  if (m_shared)
+  {
+    // Whoever has these buffers keeps what is in them; nothing new is drawn there.
+    m_shared = false;
+    m_front.store(kNone);
+  }
+}
+
+void EglContext::Wake()
+{
+  if (int const fd = m_wake.load(); fd >= 0)
+  {
+    uint64_t const one = 1;
+    (void)!::write(fd, &one, sizeof(one));
+  }
+}
+
+void EglContext::Share(bool on, int wakeFd)
+{
+  m_wake.store(wakeFd);
+  if (on)
+    m_shareFailed.store(false);  // asked again: tried again
+  m_shareWanted.store(on);
+}
+
+bool EglContext::TakeShared(Shared & out)
+{
+  std::lock_guard<std::mutex> lock(m_sharedMutex);
+  if (!m_havePending)
+    return false;
+  out = std::move(m_pending);
+  m_pending = Shared{};
+  m_havePending = false;
+  return true;
+}
+
+bool EglContext::Front(uint32_t & generation, uint32_t & index) const
+{
+  uint64_t const front = m_front.load();
+  if (front == kNone)
+    return false;
+  generation = static_cast<uint32_t>(front >> 32);
+  index = static_cast<uint32_t>(front);
+  return true;
+}
+
+void EglContext::Hold(uint32_t generation, uint32_t index)
+{
+  m_held.store((static_cast<uint64_t>(generation) << 32) | index);
+}
+
+// On the drawing thread, with the buffers made. Every one of them becomes a
+// file handle; the set waits for the host to take it.
+bool EglContext::Export()
+{
+  char const * const ext = eglQueryString(m_display, EGL_EXTENSIONS);
+  auto const create = reinterpret_cast<CreateImageFn>(eglGetProcAddress("eglCreateImageKHR"));
+  auto const destroy = reinterpret_cast<DestroyImageFn>(eglGetProcAddress("eglDestroyImageKHR"));
+  auto const query = reinterpret_cast<ExportQueryFn>(eglGetProcAddress("eglExportDMABUFImageQueryMESA"));
+  auto const give = reinterpret_cast<ExportFn>(eglGetProcAddress("eglExportDMABUFImageMESA"));
+  if (create == nullptr || destroy == nullptr || query == nullptr || give == nullptr ||
+      !Has(ext, "EGL_MESA_image_dma_buf_export") || !Has(ext, "EGL_KHR_gl_texture_2D_image"))
+  {
+    LOG(LERROR, ("The graphics driver gives no buffers away"));
+    return false;
+  }
+  Shared set;
+  set.m_width = m_targetWidth;
+  set.m_height = m_targetHeight;
+  bool whole = true;
+  for (uint32_t i = 0; i < m_count && whole; ++i)
+  {
+    void * const image = create(m_display, m_context, EGL_GL_TEXTURE_2D_KHR,
+                                reinterpret_cast<void *>(static_cast<uintptr_t>(m_colors[i])), nullptr);
+    if (image == nullptr)
+    {
+      LOG(LERROR, ("No image of a frame buffer's texture, EGL error", eglGetError()));
+      whole = false;
+      break;
+    }
+    int fourcc = 0, planes = 0, fd = -1;
+    uint64_t modifier = 0;
+    EGLint stride = 0, offset = 0;
+    if (!query(m_display, image, &fourcc, &planes, &modifier) || planes != 1 ||
+        !give(m_display, image, &fd, &stride, &offset) || fd < 0)
+    {
+      LOG(LERROR, ("A frame buffer would not be given away, EGL error", eglGetError(), "parts", planes));
+      whole = false;
+    }
+    else
+    {
+      set.m_fds.push_back(fd);
+      if (i == 0)
+      {
+        set.m_fourcc = static_cast<uint32_t>(fourcc);
+        set.m_stride = static_cast<uint32_t>(stride);
+        set.m_offset = static_cast<uint32_t>(offset);
+        set.m_modifier = modifier;
+      }
+      else if (set.m_fourcc != static_cast<uint32_t>(fourcc) || set.m_stride != static_cast<uint32_t>(stride) ||
+               set.m_offset != static_cast<uint32_t>(offset) || set.m_modifier != modifier)
+      {
+        LOG(LERROR, ("The frame buffers are not laid out alike"));
+        whole = false;
+      }
+    }
+    destroy(m_display, image);
+  }
+  if (!whole)
+  {
+    for (int const fd : set.m_fds)
+      ::close(fd);
+    return false;
+  }
+  set.m_generation = ++m_generation;
+  m_front.store(kNone);  // nothing is finished in this set yet
+  {
+    std::lock_guard<std::mutex> lock(m_sharedMutex);
+    for (int const fd : m_pending.m_fds)
+      ::close(fd);  // a set nobody came for
+    m_pending = std::move(set);
+    m_havePending = true;
+  }
+  Wake();
+  return true;
 }
 
 void EglContext::EnsureTarget()
 {
-  if (m_fbo != 0 && m_targetWidth == m_width && m_targetHeight == m_height)
+  bool const share = m_shareWanted.load() && !m_shareFailed.load();
+  if (m_fbo != 0 && m_targetWidth == m_width && m_targetHeight == m_height && share == m_shared)
+  {
+    if (m_shared && m_shareAgain.exchange(false) && !Export())
+    {
+      m_shareFailed.store(true);
+      Wake();
+    }
     return;
+  }
   DropTarget();
   if (m_width == 0 || m_height == 0)
     return;
 
-  ::glGenTextures(1, &m_color);
-  ::glBindTexture(GL_TEXTURE_2D, m_color);
-  ::glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, m_width, m_height);
+  m_count = share ? kShared : 1;
+  ::glGenTextures(static_cast<GLsizei>(m_count), m_colors);
+  for (uint32_t i = 0; i < m_count; ++i)
+  {
+    ::glBindTexture(GL_TEXTURE_2D, m_colors[i]);
+    ::glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, m_width, m_height);
+    // One level, so no filter may ask for more: a reader's texture of it is whole.
+    ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    ::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  }
   ::glBindTexture(GL_TEXTURE_2D, 0);
 
   ::glGenRenderbuffers(1, &m_depth);
@@ -176,7 +332,7 @@ void EglContext::EnsureTarget()
 
   ::glGenFramebuffers(1, &m_fbo);
   ::glBindFramebuffer(GL_FRAMEBUFFER, m_fbo);
-  ::glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_color, 0);
+  ::glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_colors[0], 0);
   ::glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, m_depth);
   if (::glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
   {
@@ -186,6 +342,18 @@ void EglContext::EnsureTarget()
   }
   m_targetWidth = m_width;
   m_targetHeight = m_height;
+  m_back = 0;
+  if (share)
+  {
+    m_shareAgain.store(false);
+    m_shared = Export();
+    if (!m_shared)
+    {
+      // Drawn into all the same, and read back when a reader asks that way.
+      m_shareFailed.store(true);
+      Wake();
+    }
+  }
 }
 
 void EglContext::SetFramebuffer(ref_ptr<dp::BaseFramebuffer> framebuffer)
@@ -212,6 +380,30 @@ void EglContext::SetSink(SinkFn && fn)
   m_sink = std::move(fn);
 }
 
+// What the engine leaves in a frame's alpha is whatever its blending came to
+// (measured: under 255 on about half of a map's pixels, as low as 121), which
+// is nothing a screen should see through. A reader by memory is handed 255
+// instead; a buffer that is given away has it written in, here, with every
+// setting this touches put back as the engine had it.
+void EglContext::MakeOpaque()
+{
+  GLboolean const scissor = ::glIsEnabled(GL_SCISSOR_TEST);
+  GLfloat was[4] = {0, 0, 0, 0};
+  GLboolean mask[4] = {GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE};
+  ::glGetFloatv(GL_COLOR_CLEAR_VALUE, was);
+  ::glGetBooleanv(GL_COLOR_WRITEMASK, mask);
+  if (scissor)
+    ::glDisable(GL_SCISSOR_TEST);
+  ::glBindFramebuffer(GL_FRAMEBUFFER, m_fbo);
+  ::glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE);
+  ::glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+  ::glClear(GL_COLOR_BUFFER_BIT);
+  ::glColorMask(mask[0], mask[1], mask[2], mask[3]);
+  ::glClearColor(was[0], was[1], was[2], was[3]);
+  if (scissor)
+    ::glEnable(GL_SCISSOR_TEST);
+}
+
 void EglContext::Present()
 {
   FrameFn want;
@@ -221,6 +413,8 @@ void EglContext::Present()
     want.swap(m_want);
     sink = m_sink;
   }
+  if (m_shared && m_fbo != 0)
+    MakeOpaque();
   if ((want || sink) && m_fbo != 0)
   {
     size_t const row = static_cast<size_t>(m_targetWidth) * 4;
@@ -248,6 +442,25 @@ void EglContext::Present()
     // No window to swap: wait for the chip here, so the engine draws no
     // faster than the chip can (as CoMaps' own offscreen Qt context does).
     GLFunctions::glFinish();
+  }
+  if (m_shared && m_fbo != 0)
+  {
+    // The chip has finished with this buffer (the read or the wait above),
+    // so it is the newest whole frame. The next one goes into a buffer that
+    // is neither this nor the one the reader is showing.
+    uint32_t const done = m_back;
+    m_front.store((static_cast<uint64_t>(m_generation) << 32) | done);
+    uint64_t const held = m_held.load();
+    for (uint32_t i = 0; i < m_count; ++i)
+    {
+      if (i == done || (static_cast<uint32_t>(held >> 32) == m_generation && static_cast<uint32_t>(held) == i))
+        continue;
+      m_back = i;
+      break;
+    }
+    ::glBindFramebuffer(GL_FRAMEBUFFER, m_fbo);
+    ::glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_colors[m_back], 0);
+    Wake();
   }
   ++m_presented;
 

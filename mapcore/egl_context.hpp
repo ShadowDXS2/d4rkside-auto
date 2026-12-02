@@ -8,6 +8,12 @@
 //
 // Checked on the Pixel 7 Pro on 2026-12-01 (device/cheetah/58-mapcore.sh
 // facts): the Mali gives all of this with no window and no display server.
+//
+// The phone's own screen has too many pixels to read back every frame, so
+// for it the frames stay in the graphics chip: the engine draws into three
+// buffers in turn, and each is given away once as a file handle that another
+// program takes as a texture (Share). Checked on the same phone, through its
+// compositor (device/cheetah/58-maps.sh facts).
 #pragma once
 
 #include "drape/graphics_context_factory.hpp"
@@ -84,9 +90,39 @@ public:
   // Frames finished since the start.
   uint64_t Presented() const { return m_presented.load(); }
 
+  // One set of buffers given away: the same size and layout each, as Linux
+  // names them (a DRM format, a row's bytes, a layout modifier).
+  struct Shared
+  {
+    uint32_t m_generation = 0;
+    uint32_t m_width = 0, m_height = 0;
+    uint32_t m_fourcc = 0, m_stride = 0, m_offset = 0;
+    uint64_t m_modifier = 0;
+    std::vector<int> m_fds;  // whoever takes the set closes these
+  };
+  // The host's side, from any thread. on: draw into buffers that are given
+  // away, from the next frame. wakeFd is an eventfd that is written whenever
+  // there is a new set or a new finished frame.
+  void Share(bool on, int wakeFd);
+  // Give the buffers there are away once more: a new reader of the same ones.
+  void ShareAgain() { m_shareAgain.store(true); }
+  // The set made since this was last asked, if there is one.
+  bool TakeShared(Shared & out);
+  // The newest finished frame: which set, and which buffer of it. False
+  // until a set has a finished frame.
+  bool Front(uint32_t & generation, uint32_t & index) const;
+  // The buffer the reader is showing. The engine leaves it alone, and draws
+  // into one that is neither that nor the newest.
+  void Hold(uint32_t generation, uint32_t index);
+  // The driver would not give a buffer away: frames go by memory as before.
+  bool ShareFailed() const { return m_shareFailed.load(); }
+
 private:
   void EnsureTarget();
   void DropTarget();
+  bool Export();
+  void MakeOpaque();
+  void Wake();
 
   void * m_display = nullptr;
   void * m_context = nullptr;
@@ -95,7 +131,22 @@ private:
   // Touched on the drawing thread only.
   uint32_t m_width, m_height;
   uint32_t m_targetWidth = 0, m_targetHeight = 0;
-  uint32_t m_fbo = 0, m_color = 0, m_depth = 0;
+  // Three buffers when they are given away, one when frames are read back.
+  static constexpr uint32_t kShared = 3;
+  uint32_t m_fbo = 0, m_depth = 0;
+  uint32_t m_colors[kShared] = {0, 0, 0};
+  uint32_t m_count = 0;       // how many of m_colors there are
+  uint32_t m_back = 0;        // the one being drawn into
+  bool m_shared = false;      // they have been given away
+  uint32_t m_generation = 0;  // of sets given away
+
+  static constexpr uint64_t kNone = ~0ull;
+  std::atomic<bool> m_shareWanted{false}, m_shareAgain{false}, m_shareFailed{false};
+  std::atomic<int> m_wake{-1};
+  std::atomic<uint64_t> m_front{kNone}, m_held{kNone};  // generation << 32 | index
+  std::mutex m_sharedMutex;
+  Shared m_pending;
+  bool m_havePending = false;
 
   std::atomic<uint64_t> m_presented{0};
   std::mutex m_wantMutex;

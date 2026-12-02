@@ -11,6 +11,13 @@
 
 #include "search/result.hpp"
 
+#include "storage/storage.hpp"
+#include "storage/storage_defines.hpp"
+
+#include "platform/country_file.hpp"
+
+#include "private.h"  // MAP_SERIES: which of CoMaps' map files this engine reads
+
 #include "routing/following_info.hpp"
 #include "routing/router.hpp"
 #include "routing/routing_callbacks.hpp"
@@ -40,6 +47,7 @@
 
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/eventfd.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -240,6 +248,32 @@ void Say(int fd, std::string const & line)
     (void)::send(fd, line.data(), line.size(), MSG_NOSIGNAL);
 }
 
+// A set of buffers: one line that describes them, and the buffers
+// themselves as file handles riding with it.
+void SayBuffers(int fd, EglContext::Shared const & set)
+{
+  size_t const n = set.m_fds.size();
+  if (fd < 0 || n == 0 || n > 4)
+    return;
+  std::string const line = "buffers " + std::to_string(set.m_generation) + " " + std::to_string(set.m_width) + " " +
+                           std::to_string(set.m_height) + " " + std::to_string(set.m_fourcc) + " " +
+                           std::to_string(set.m_stride) + " " + std::to_string(set.m_offset) + " " +
+                           std::to_string(set.m_modifier) + " " + std::to_string(n) + "\n";
+  alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int) * 4)] = {};
+  iovec io{const_cast<char *>(line.data()), line.size()};
+  msghdr msg{};
+  msg.msg_iov = &io;
+  msg.msg_iovlen = 1;
+  msg.msg_control = control;
+  msg.msg_controllen = CMSG_SPACE(sizeof(int) * n);
+  cmsghdr * const c = CMSG_FIRSTHDR(&msg);
+  c->cmsg_level = SOL_SOCKET;
+  c->cmsg_type = SCM_RIGHTS;
+  c->cmsg_len = CMSG_LEN(sizeof(int) * n);
+  std::memcpy(CMSG_DATA(c), set.m_fds.data(), sizeof(int) * n);
+  (void)::sendmsg(fd, &msg, MSG_NOSIGNAL);
+}
+
 // A name on its way down the line: one field, one line.
 std::string Field(std::string text)
 {
@@ -332,6 +366,15 @@ int Serve()
   auto lastNav = Clock::now();
   double fixLat = 0, fixLon = 0, fixCourse = -1;
   bool haveFix = false;
+  // The place a sheet on the phone is about: a result that was touched in
+  // the list, or whatever was under a finger that tapped the map.
+  std::vector<search::Result> foundWhole;  // the engine's own result behind each of `found`
+  std::optional<Found> picked;
+  std::optional<Found> going;  // where the last route asked for was to
+  std::string pickedKind, placeTold;
+  size_t most = 8;                               // results in a list
+  auto router = routing::RouterType::Vehicle;    // by car, on foot or by bike
+  bool handsOn = false;                          // a finger has moved the map since "follow"
   auto & routes = framework.GetRoutingManager();
   // What the engine would keep on disk of where the car has been or is going,
   // switched off or removed: its track recorder, and the route points it
@@ -350,9 +393,34 @@ int Serve()
     });
   });
 
+  // A tap on the map picks what is under it, and the engine says so here.
+  framework.SetPlacePageListeners(
+      [&]
+      {
+        picked.reset();
+        if (!framework.HasPlacePageInfo())
+          return;
+        place_page::Info const & info = framework.GetCurrentPlacePageInfo();
+        // The phone's own arrow and the ends of a route are not places to go to.
+        if (info.IsMyPosition() || info.IsRoutePoint())
+          return;
+        picked = Found{info.GetTitle(), info.GetSecondarySubtitle(), info.GetMercator()};
+        pickedKind = info.GetSubtitle();
+      },
+      [&] { picked.reset(); }, [] {}, [] {});
+
   FrameStore store(dir);
   std::unique_ptr<EglContextFactory> factory;
   uint32_t width = 0, height = 0;
+  uint32_t storeWidth = 0, storeHeight = 0;  // what the mapped memory is sized for
+  double engineScale = 0;                    // fixed when the engine is made
+  // Frames for a reader that takes them inside the graphics chip (the
+  // phone's own screen): written by the drawing thread whenever there are
+  // new buffers or a new finished frame.
+  int const wake = ::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+  bool gpu = false;           // this client reads frames that way
+  bool gpuRefused = false;    // and has been told it cannot
+  uint64_t frameTold = ~0ull;
   bool drawing = false;     // the engine is allowed to draw
   bool wantFollow = true;   // get behind the car when there is a car
   bool courseSeen = false;  // a fix with a course has come since the last try
@@ -369,10 +437,25 @@ int Serve()
       ::close(client);
     client = -1;
     pending.clear();
+    gpu = gpuRefused = false;
+    frameTold = ~0ull;
     modeTold = -1;
     tripTold.clear();
     navTold.clear();
     limitTold.clear();
+    placeTold.clear();
+    // The next caller starts as the car does, with nothing picked.
+    most = 8;
+    router = routing::RouterType::Vehicle;
+    handsOn = false;
+    going.reset();
+    if (factory != nullptr)
+    {
+      factory->Draw()->SetFrameCap(30);
+      framework.Allow3dMode(true /* allow3d */, true /* allow3dBuildings */);
+    }
+    if (factory != nullptr)
+      framework.DeactivateMapSelection();
     alone = Clock::now();
     // Nobody is looking: stop drawing, keep the engine.
     if (factory != nullptr && drawing)
@@ -392,11 +475,67 @@ int Serve()
       std::fprintf(stderr, "%s %.*s\n", way, static_cast<int>(std::strcspn(line.c_str(), " \t\n")), line.c_str());
   };
 
+  // Which of the list a line means. The list may have been replaced by a
+  // fuller one since the app drew the one that was touched: the name, when
+  // one follows a tab, says which place was meant.
+  auto const which = [&found](char const * line, unsigned n) -> size_t
+  {
+    if (char const * tab = std::strchr(line, '\t'); tab != nullptr)
+    {
+      std::string const name = tab + 1;
+      if (n >= found.size() || Field(found[n].m_name) != name)
+      {
+        n = static_cast<unsigned>(found.size());
+        for (size_t i = 0; i < found.size(); ++i)
+          if (Field(found[i].m_name) == name)
+          {
+            n = static_cast<unsigned>(i);
+            break;
+          }
+      }
+    }
+    return n;
+  };
+
+  // A route from where the phone is to a place, by the way last asked for.
+  auto const routeTo = [&](Found const & to)
+  {
+    std::optional<m2::PointD> const here = framework.GetCurrentPosition();
+    routes.CloseRouting(true /* removeRoutePoints */);
+    destination = to.m_name;
+    m2::PointD const at = to.m_at;
+    going = to;
+    // The mark on the place gives way to the route's own flag.
+    framework.DeactivateMapSelection();
+    if (!here)
+    {
+      routeNews = true;
+      routeCode = routing::RouterResultCode::NoCurrentPosition;
+      trip = Trip::Routing;
+      return;
+    }
+    routes.SetRouter(router);
+    RouteMarkData start;
+    start.m_pointType = RouteMarkType::Start;
+    start.m_isMyPosition = true;
+    start.m_position = *here;
+    routes.AddRoutePoint(std::move(start));
+    RouteMarkData finish;
+    finish.m_pointType = RouteMarkType::Finish;
+    finish.m_title = destination;
+    finish.m_position = at;
+    routes.AddRoutePoint(std::move(finish));
+    routeNews = false;
+    trip = Trip::Routing;
+    routes.BuildRoute(60 /* timeoutSec */);
+  };
+
   auto const handle = [&](char const * line)
   {
     note("heard", line);
-    unsigned w = 0, h = 0, n = 0, fps = 0;
+    unsigned w = 0, h = 0, n = 0, fps = 0, generation = 0, buffer = 0;
     int action = 0, index = 0, on = 0;
+    char how[8] = {0};
     double scale = 2.0, lat = 0, lon = 0, acc = 0, kmh = 0, course = 0;
     long long id0 = -1, id1 = -1;
     double x0 = 0, y0 = 0, x1 = 0, y1 = 0;
@@ -405,24 +544,57 @@ int Serve()
     {
       Say(client, "hello 1\n");
     }
-    else if (std::sscanf(line, "size %u %u %lf", &w, &h, &scale) >= 2)
+    else if (std::sscanf(line, "size %u %u %lf %7s", &w, &h, &scale, how) >= 2)
     {
       if (w < 320 || h < 240 || w > 4096 || h > 4096 || scale < 1 || scale > 4)
         return;
-      if (factory == nullptr)
+      bool const wantGpu = std::strcmp(how, "gpu") == 0;
+      if (!wantGpu && (w != storeWidth || h != storeHeight))
+      {
+        if (!store.Resize(w, h))
+        {
+          std::fprintf(stderr, "FAILED: no room for the frames\n");
+          if (factory == nullptr)
+            g_stop = 1;
+          return;
+        }
+        storeWidth = w;
+        storeHeight = h;
+      }
+      bool const first = factory == nullptr;
+      if (first)
       {
         factory = std::make_unique<EglContextFactory>(display, w, h);
-        if (!factory->Draw()->IsValid() || !store.Resize(w, h))
+        if (!factory->Draw()->IsValid())
         {
-          std::fprintf(stderr, "FAILED: no drawing context or no room for the frames\n");
+          std::fprintf(stderr, "FAILED: no drawing context\n");
           g_stop = 1;
           return;
         }
         factory->Draw()->SetFrameCap(30);
-        factory->Draw()->SetSink([&store](uint32_t fw, uint32_t fh, uint8_t const * px) { store.Put(fw, fh, px); });
+      }
+      // How this client reads its frames, settled before the next one is drawn.
+      EglContext * const draw = factory->Draw();
+      if (wantGpu)
+      {
+        draw->SetSink({});
+        draw->Share(true, wake);
+        draw->ShareAgain();
+      }
+      else
+      {
+        draw->Share(false, wake);
+        draw->SetSink([&store](uint32_t fw, uint32_t fh, uint8_t const * px) { store.Put(fw, fh, px); });
+      }
+      gpu = wantGpu;
+      gpuRefused = false;
+      frameTold = ~0ull;
+      if (first)
+      {
         Framework::DrapeCreationParams params;
         params.m_apiVersion = dp::ApiVersion::OpenGLES3;
         params.m_visualScale = static_cast<float>(scale);
+        engineScale = scale;
         params.m_surfaceWidth = static_cast<int>(w);
         params.m_surfaceHeight = static_cast<int>(h);
         framework.CreateDrapeEngine(make_ref(factory.get()), std::move(params));
@@ -432,19 +604,37 @@ int Serve()
         framework.Allow3dMode(true /* allow3d */, true /* allow3dBuildings */);
         drawing = true;
       }
-      else if (w != width || h != height)
+      else
       {
-        if (!store.Resize(w, h))
-          return;
-        framework.OnSize(static_cast<int>(w), static_cast<int>(h));
+        if (w != width || h != height)
+          framework.OnSize(static_cast<int>(w), static_cast<int>(h));
+        // A frame, so that the drawing thread comes by and sees what changed.
+        framework.InvalidateRendering();
       }
       width = w;
       height = h;
-      Say(client, "frames " + store.Path() + " " + std::to_string(w) + " " + std::to_string(h) + "\n");
+      // A reader by memory is told where it is now; one inside the chip is
+      // sent its buffers when the drawing thread has made them.
+      if (!gpu)
+        Say(client, "frames " + store.Path() + " " + std::to_string(w) + " " + std::to_string(h) + "\n");
+      // The scale cannot follow a new client's: it is told what it got.
+      char said[32];
+      std::snprintf(said, sizeof(said), "scale %.2f\n", engineScale);
+      Say(client, said);
+    }
+    else if (std::strcmp(line, "stop") == 0)
+    {
+      // A fresh engine for the next caller, without the half minute's wait.
+      g_stop = 1;
+    }
+    else if (std::sscanf(line, "hold %u %u", &generation, &buffer) == 2)
+    {
+      if (factory != nullptr && gpu)
+        factory->Draw()->Hold(generation, buffer);
     }
     else if (std::sscanf(line, "fps %u", &fps) == 1)
     {
-      if (factory != nullptr && fps >= 1 && fps <= 60)
+      if (factory != nullptr && fps >= 1 && fps <= 120)
         factory->Draw()->SetFrameCap(fps);
     }
     else if (std::sscanf(line, "look %15s", word) == 1)
@@ -483,6 +673,7 @@ int Serve()
       // A new search takes the place of the one before it.
       searchId = n;
       found.clear();
+      foundWhole.clear();
       std::string const text = line + on;
       framework.GetSearchAPI().CancelAllSearches();
       if (text.empty())
@@ -496,17 +687,21 @@ int Serve()
           return;  // an answer to a question no longer asked
         std::optional<m2::PointD> const here = framework.GetCurrentPosition();
         found.clear();
+        foundWhole.clear();
         std::string lines;
         for (auto const & r : results)
         {
           if (r.IsSuggest() || r.GetResultType() != search::Result::Type::Feature)
             continue;
-          Found f{r.GetString(), r.GetAddress(), r.GetFeatureCenter()};
+          // A place with no name of its own goes by what it is: "Parking".
+          Found f{r.GetString().empty() ? r.GetLocalizedFeatureType() : r.GetString(), r.GetAddress(),
+                  r.GetFeatureCenter()};
           long const metres = here ? static_cast<long>(mercator::DistanceOnEarth(*here, f.m_at)) : -1;
           lines += "r " + std::to_string(id) + "\t" + Field(f.m_name) + "\t" + Field(f.m_address) + "\t" +
                    std::to_string(metres) + "\n";
           found.push_back(std::move(f));
-          if (found.size() == 8)
+          foundWhole.push_back(r);
+          if (found.size() >= most)
             break;
         }
         lines += "results " + std::to_string(id) + " " + std::to_string(found.size()) + " " +
@@ -515,57 +710,199 @@ int Serve()
       };
       framework.GetSearchAPI().SearchEverywhere(std::move(params));
     }
-    else if (std::sscanf(line, "route %u", &n) == 1)
+    else if (std::sscanf(line, "tilt %d", &on) == 1)
     {
-      // The list may have been replaced by a fuller one since the app drew
-      // the one that was touched: the name says which place was meant.
-      if (char const * tab = std::strchr(line, '\t'); tab != nullptr)
+      // The view leaning forward along a route, and the buildings standing up.
+      if (factory != nullptr)
+        framework.Allow3dMode(on != 0, on != 0);
+    }
+    else if (std::strcmp(line, "store") == 0)
+    {
+      // Where this engine's map files are, and which ones it reads.
+      storage::Storage const & st = framework.GetStorage();
+      std::string const version = std::to_string(st.GetCurrentDataVersion());
+      std::string dir = GetPlatform().WritableDir();
+      if (!dir.empty() && dir.back() != '/')
+        dir += '/';
+      Say(client, "store " + version + "\t" + Field(dir + version + "/") + "\t" + MAP_SERIES + "\n");
+    }
+    else if (std::strncmp(line, "regions", 7) == 0 && (line[7] == 0 || line[7] == '\t'))
+    {
+      storage::Storage const & st = framework.GetStorage();
+      std::string parent = line[7] == '\t' ? line + 8 : "";
+      storage::CountriesVec ids;
+      std::string title;
+      if (parent == ".")
       {
-        std::string const name = tab + 1;
-        if (n >= found.size() || Field(found[n].m_name) != name)
+        // What is on this phone: each whole region that is, and of a region
+        // that is here in part, the parts. The name sent back is the country
+        // the first of them is in, as somewhere to begin looking for more.
+        std::function<void(storage::CountryId const &)> const walk = [&](storage::CountryId const & id)
         {
-          n = static_cast<unsigned>(found.size());
-          for (size_t i = 0; i < found.size(); ++i)
-            if (Field(found[i].m_name) == name)
-            {
-              n = static_cast<unsigned>(i);
-              break;
-            }
+          storage::NodeAttrs attrs;
+          st.GetNodeAttrs(id, attrs);
+          if (attrs.m_localMwmCounter == 0)
+            return;
+          if (id != st.GetRootId() && attrs.m_localMwmCounter == attrs.m_mwmCounter)
+          {
+            ids.push_back(id);
+            return;
+          }
+          storage::CountriesVec children;
+          st.GetChildren(id, children);
+          for (auto const & child : children)
+            if (child != "World" && child != "WorldCoasts")
+              walk(child);
+        };
+        walk(st.GetRootId());
+        if (!ids.empty())
+          title = st.GetTopmostParentFor(ids.front());
+      }
+      else
+      {
+        if (parent.empty())
+          parent = st.GetRootId();
+        if (st.IsNode(parent))
+        {
+          st.GetChildren(parent, ids);
+          storage::NodeAttrs attrs;
+          st.GetNodeAttrs(parent, attrs);
+          title = attrs.m_nodeLocalName;
         }
       }
-      if (n >= found.size())
-        return;
-      std::optional<m2::PointD> const here = framework.GetCurrentPosition();
-      routes.CloseRouting(true /* removeRoutePoints */);
-      destination = found[n].m_name;
-      if (!here)
+      std::string lines;
+      size_t count = 0;
+      for (auto const & id : ids)
       {
-        routeNews = true;
-        routeCode = routing::RouterResultCode::NoCurrentPosition;
-        trip = Trip::Routing;
-        return;
+        // The two maps of the whole world come with the engine.
+        if (id == "World" || id == "WorldCoasts")
+          continue;
+        storage::NodeAttrs attrs;
+        st.GetNodeAttrs(id, attrs);
+        lines += "region " + std::to_string(attrs.m_mwmCounter) + " " + std::to_string(attrs.m_localMwmCounter) + " " +
+                 std::to_string(attrs.m_mwmSize) + " " + std::to_string(attrs.m_localMwmSize) + "\t" + Field(id) + "\t" +
+                 Field(attrs.m_nodeLocalName) + "\n";
+        ++count;
       }
-      routes.SetRouter(routing::RouterType::Vehicle);
-      RouteMarkData start;
-      start.m_pointType = RouteMarkType::Start;
-      start.m_isMyPosition = true;
-      start.m_position = *here;
-      routes.AddRoutePoint(std::move(start));
-      RouteMarkData finish;
-      finish.m_pointType = RouteMarkType::Finish;
-      finish.m_title = destination;
-      finish.m_position = found[n].m_at;
-      routes.AddRoutePoint(std::move(finish));
-      routeNews = false;
-      trip = Trip::Routing;
-      routes.BuildRoute(60 /* timeoutSec */);
+      lines += "regions " + std::to_string(count) + "\t" + Field(parent) + "\t" + Field(title) + "\n";
+      Say(client, lines);
+    }
+    else if (std::strncmp(line, "files\t", 6) == 0)
+    {
+      // The map files of a region, for the app to fetch: the engine itself
+      // fetches nothing.
+      storage::Storage const & st = framework.GetStorage();
+      std::string const root = line + 6;
+      std::string lines;
+      size_t count = 0;
+      if (st.IsNode(root) && root != st.GetRootId())
+      {
+        st.ForEachInSubtree(root, [&](storage::CountryId const & id, bool)
+        {
+          if (!st.IsLeaf(id) || id == "World" || id == "WorldCoasts")
+            return;
+          platform::CountryFile const & file = st.GetCountryFile(id);
+          bool const here = st.GetLatestLocalFile(id) != nullptr;
+          lines += "file " + std::to_string(file.GetRemoteSize()) + " " + (here ? "1" : "0") + "\t" + Field(id) + "\t" +
+                   Field(file.GetSha1()) + "\n";
+          ++count;
+        });
+      }
+      lines += "files " + std::to_string(count) + "\t" + Field(root) + "\n";
+      Say(client, lines);
+    }
+    else if (std::strcmp(line, "maps") == 0)
+    {
+      // Map files have been put in the folder: take them up.
+      framework.RegisterAllMaps();
+      framework.GetRoutingManager().ResetRoutingSession();
+      framework.InvalidateRect(mercator::Bounds::FullRect());
+      framework.GetSearchAPI().ClearCaches();
+      Say(client, "maps\n");
+    }
+    else if (std::strncmp(line, "delete\t", 7) == 0)
+    {
+      // A region's map files off the phone. Not along a route.
+      storage::Storage & st = framework.GetStorage();
+      std::string const id = line + 7;
+      if (trip != Trip::Idle || !st.IsNode(id) || id == st.GetRootId() || id == "World" || id == "WorldCoasts")
+        return;
+      framework.GetSearchAPI().CancelAllSearches();
+      found.clear();
+      foundWhole.clear();
+      st.DeleteNode(id);
+      framework.InvalidateRect(mercator::Bounds::FullRect());
+      Say(client, "maps\n");
+    }
+    else if (std::sscanf(line, "list %u", &n) == 1)
+    {
+      // How many results a list may have: the car's screen has room for
+      // eight, a phone's list scrolls.
+      if (n >= 1 && n <= 40)
+        most = n;
+    }
+    else if (std::sscanf(line, "by %15s", word) == 1)
+    {
+      // For the next route asked for.
+      if (std::strcmp(word, "car") == 0)
+        router = routing::RouterType::Vehicle;
+      else if (std::strcmp(word, "foot") == 0)
+        router = routing::RouterType::Pedestrian;
+      else if (std::strcmp(word, "bike") == 0)
+        router = routing::RouterType::Bicycle;
+    }
+    else if (std::sscanf(line, "show %u", &n) == 1)
+    {
+      size_t const i = which(line, n);
+      if (i >= found.size() || factory == nullptr)
+        return;
+      // Goes there and marks it, and the listener above says what it is.
+      handsOn = true;
+      framework.ShowSearchResult(foundWhole[i], true /* animation */);
+      // The list's own name and address, which is what was touched.
+      if (picked)
+      {
+        picked->m_name = found[i].m_name;
+        if (picked->m_address.empty())
+          picked->m_address = found[i].m_address;
+      }
+    }
+    else if (std::strcmp(line, "dismiss") == 0)
+    {
+      framework.DeactivateMapSelection();
+    }
+    else if (std::sscanf(line, "view %lf %lf %lf %lf", &x0, &y0, &x1, &y1) == 4)
+    {
+      // The part of the window nothing of the app's covers: what the engine
+      // shows there, it puts in the middle of that.
+      if (factory != nullptr && x0 >= 0 && y0 >= 0 && x1 <= width && y1 <= height)
+        framework.SetVisibleViewport(m2::RectD(x0, y0, x1, y1));
+    }
+    else if (std::strcmp(line, "route") == 0)
+    {
+      // To the place that is picked.
+      if (picked)
+        routeTo(Found(*picked));
+    }
+    else if (std::strcmp(line, "again") == 0)
+    {
+      // The same place, by the way now asked for.
+      if (going)
+        routeTo(Found(*going));
+    }
+    else if (std::sscanf(line, "route %u", &n) == 1)
+    {
+      size_t const i = which(line, n);
+      if (i < found.size())
+        routeTo(Found(found[i]));
     }
     else if (std::strncmp(line, "go", 2) == 0)
     {
       if (trip != Trip::Preview)
         return;
       routes.FollowRoute();
-      framework.SwitchToUsingVehicleStyle(true);
+      // The map for driving, with its big road names, when driving.
+      framework.SwitchToUsingVehicleStyle(router == routing::RouterType::Vehicle);
       trip = Trip::Navigating;
       wantFollow = false;  // following a route puts the engine behind the car itself
     }
@@ -580,12 +917,16 @@ int Serve()
       tripTold.clear();
       wantFollow = true;
       courseSeen = true;
+      handsOn = false;
     }
     else if (std::sscanf(line, "t %d %d %u %lld %lf %lf %lld %lf %lf", &action, &index, &n, &id0, &x0, &y0, &id1, &x1,
                          &y1) >= 6)
     {
       if (factory == nullptr || n < 1 || index < 0 || index > 1)
         return;
+      // A finger on the map: it stays where the finger leaves it.
+      if (action == 1)
+        handsOn = true;
       df::TouchEvent event;
       switch (action)
       {
@@ -616,6 +957,7 @@ int Serve()
     {
       wantFollow = true;
       courseSeen = true;
+      handsOn = false;
     }
     else if (std::sscanf(line, "active %d", &on) == 1)
     {
@@ -646,7 +988,8 @@ int Serve()
     {
       if (m == location::FollowAndRotate)
         wantFollow = false;
-      else if (m == location::NotFollowNoPosition || m == location::NotFollow || (m == location::Follow && courseSeen))
+      else if (m == location::NotFollowNoPosition || (m == location::NotFollow && !handsOn) ||
+               (m == location::Follow && courseSeen))
       {
         // Not while it is waiting for a first fix: a step there means "stop waiting".
         courseSeen = false;
@@ -701,7 +1044,19 @@ int Serve()
         if (trip == Trip::Navigating && info.IsValid())
         {
           long const toTurn = static_cast<long>(info.m_distToTurn.To(platform::Distance::Units::Meters).GetDistance());
-          std::string const nav = "nav " + std::to_string(static_cast<int>(info.m_turn)) + " " +
+          int turn = static_cast<int>(info.m_turn);
+          if (router == routing::RouterType::Pedestrian)
+          {
+            // On foot the engine has four of its own, said in the car's numbers.
+            switch (info.m_pedestrianTurn)
+            {
+            case routing::turns::PedestrianDirection::TurnRight: turn = 2; break;
+            case routing::turns::PedestrianDirection::TurnLeft: turn = 5; break;
+            case routing::turns::PedestrianDirection::ReachedYourDestination: turn = 14; break;
+            default: turn = 1; break;
+            }
+          }
+          std::string const nav = "nav " + std::to_string(turn) + " " +
                                   std::to_string(info.m_exitNum) + " " + std::to_string(toTurn) + " " +
                                   std::to_string(left) + " " + std::to_string(info.m_time) + "\t" +
                                   Field(info.m_nextStreetName) + "\n";
@@ -746,10 +1101,63 @@ int Serve()
       Say(client, limit);
     }
 
-    pollfd fds[2] = {{listener, POLLIN, 0}, {client, POLLIN, 0}};
-    int const got = ::poll(fds, client >= 0 ? 2 : 1, 10);
+    // The place that is picked, and how far off it is now.
+    if (client >= 0)
+    {
+      std::string place = "place none\n";
+      if (picked)
+      {
+        std::optional<m2::PointD> const here = framework.GetCurrentPosition();
+        long const metres = here ? static_cast<long>(mercator::DistanceOnEarth(*here, picked->m_at)) : -1;
+        place = "place " + std::to_string(metres) + "\t" + Field(picked->m_name) + "\t" + Field(pickedKind) + "\t" +
+                Field(picked->m_address) + "\n";
+      }
+      if (place != placeTold)
+      {
+        placeTold = place;
+        Say(client, place);
+        if (trace)
+          std::fprintf(stderr, "said place\n");
+      }
+    }
+
+    pollfd fds[3] = {{listener, POLLIN, 0}, {wake, POLLIN, 0}, {client, POLLIN, 0}};
+    int const got = ::poll(fds, client >= 0 ? 3 : 2, 10);
     if (got < 0 && errno != EINTR)
       break;
+    if (got > 0 && (fds[1].revents & POLLIN) != 0)
+    {
+      uint64_t news = 0;
+      (void)!::read(wake, &news, sizeof(news));
+    }
+    if (factory != nullptr)
+    {
+      // New buffers go to the reader that asked for them, and to nobody
+      // otherwise; then which of them holds the newest frame.
+      EglContext::Shared set;
+      if (factory->Draw()->TakeShared(set))
+      {
+        if (client >= 0 && gpu)
+          SayBuffers(client, set);
+        for (int const fd : set.m_fds)
+          ::close(fd);
+      }
+      uint32_t generation = 0, buffer = 0;
+      if (client >= 0 && gpu && factory->Draw()->Front(generation, buffer))
+      {
+        uint64_t const front = (static_cast<uint64_t>(generation) << 32) | buffer;
+        if (front != frameTold)
+        {
+          frameTold = front;
+          Say(client, "frame " + std::to_string(generation) + " " + std::to_string(buffer) + "\n");
+        }
+      }
+      if (client >= 0 && gpu && !gpuRefused && factory->Draw()->ShareFailed())
+      {
+        gpuRefused = true;
+        Say(client, "buffers none\n");
+      }
+    }
     if (got > 0 && (fds[0].revents & POLLIN) != 0)
     {
       int const fd = ::accept4(listener, nullptr, nullptr, SOCK_CLOEXEC);
@@ -760,7 +1168,7 @@ int Serve()
         client = fd;
       }
     }
-    else if (got > 0 && client >= 0 && fds[1].revents != 0)
+    else if (got > 0 && client >= 0 && fds[2].revents != 0)
     {
       char buf[4096];
       ssize_t const len = ::recv(client, buf, sizeof(buf), MSG_DONTWAIT);
@@ -795,6 +1203,8 @@ int Serve()
     framework.DestroyDrapeEngine();
   }
   ::close(listener);
+  if (wake >= 0)
+    ::close(wake);
   if (ours)  // systemd's socket stays: the next caller starts us again
     ::unlink((dir + "/mapcore.sock").c_str());
   std::fprintf(stderr, "stopped\n");
